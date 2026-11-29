@@ -454,6 +454,32 @@ input:focus, textarea:focus {
   box-shadow: 0 0 15px rgba(34, 211, 238, 0.3);
 }
 
+/* ===== כפתור "התחברות באמצעות גוגל" =====
+   ה-<a> הזה נושא גם .neon-btn, אבל .neon-btn נכתב ל-<button>: הוא מגדיר
+   padding בסך 12px ו-font-size של 1rem, ובאלמנט inline רוחב 100% בכלל לא
+   מתחשב. התוצאה הייתה כפתור גבוה ורחב מהכפתור שמתחתיו.
+   לכן כאן מגדירים display:flex במפורש, ומחזירים את המידות לאותן מידות
+   של שאר הכפתורים בשורה הזו (0.9rem, גבוה זהה) — כך שלושת הריבועים
+   במסך ההתחברות יוצאים באותו רוחב ובאותו גובה בדיוק.
+   ההצדקה: 45px הוא אותו גובה בדיוק שמתקבל מ-.neon-btn.outline עם
+   font-size 0.9rem — 2px מסגרת + 12px ריפוד + שורה של כ-19px. */
+.neon-btn.google-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  box-sizing: border-box;
+  height: 45px;
+  padding: 0 14px;
+  font-size: 0.9rem;
+  text-decoration: none;
+}
+
+.neon-btn.google-btn:hover {
+  background: rgba(34, 211, 238, 0.1);
+  box-shadow: 0 0 15px rgba(34, 211, 238, 0.3);
+}
+
 .assignments-grid {
   display: grid;
   gap: 12px;
