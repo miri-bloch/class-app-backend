@@ -6,9 +6,12 @@ const { uploadFileToDrive, downloadFileFromDrive } = require('../services/driveS
 const { sendBrandedEmail, sendBrandedEmailWithAttachment } = require('../services/emailService');
 const { auth, optionalAuth } = require('../middleware/auth');
 
+// אותה תקרה כמו בשאר מסלולי ההעלאה — ראו ההסבר ב-routes/assignments.js.
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
+
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 }
+  limits: { fileSize: MAX_FILE_BYTES }
 });
 
 // מקבל גם את השדה החדש (attachments, מרובה) וגם את הישן (attachment, בודד)
@@ -211,9 +214,11 @@ router.post('/files/:fileId/send-to-email', auth, async (req, res) => {
     if (err && err.isDriveError) {
       return res.status(502).json({ error: 'שגיאה בהורדת הקובץ מהדרייב. נסי שוב בעוד רגע.' });
     }
-    // הקובץ ירד מהדרייב בהצלחה, ולכן הכשל הוא בשירות המייל עצמו
+    // הקובץ ירד מהדרייב בהצלחה, ולכן הכשל הוא בשירות המייל עצמו.
+    // מעבירים את הקוד שמגיע משירות המייל ולא קובעים 502 תמיד — ראו ההסבר
+    // ב-routes/assignments.js.
     if (err && err.isEmailError) {
-      return res.status(502).json({ error: err.message, emailFailed: true });
+      return res.status(err.status || 502).json({ error: err.message, emailFailed: true });
     }
     res.status(500).json({ error: 'שגיאה בשליחת הקובץ למייל' });
   }

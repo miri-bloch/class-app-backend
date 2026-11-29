@@ -163,6 +163,30 @@ async function handleFileResponseError(res, fallbackMessage = 'שגיאה בשל
   return true;
 }
 
+// סוגי קבצים ששירות המייל (Brevo) מסרב לקבל כקובץ מצורף, לפי ניסיון בפועל.
+// הבדיקה כאן חוסכת למשתמשת סיבוב מיותר: בלי זה היא לוחצת, ממתינה להורדה
+// מהדרייב ולשליחה, ורק בסוף מקבלת סירוב. עדיף לומר לה מיד, לפני הכל.
+// הבדיקה לפי הסיומת ולא לפי mime-type — הוא לא עקבי בין דפדפנים ולפעמים ריק.
+const UNSUPPORTED_MAIL_EXTENSIONS = ['md', 'markdown'];
+
+// מחזיר הודעה אם אין טעם לשלוח את הקובץ הזה במייל, אחרת null.
+// reason מגיע מהשרת כשכבר ידוע בוודאות (למשל מהבחירה ברשימה) — ואז הוא גובר.
+function getUnsupportedMailFileMessage(fileName) {
+  if (!fileName) return null;
+  const extension = String(fileName).split('.').pop().toLowerCase();
+  if (!UNSUPPORTED_MAIL_EXTENSIONS.includes(extension)) return null;
+  return `קבצים מסוג ${extension} אינם ניתנים לשליחה במייל. אפשר להוריד אותם מהאתר בלחיצה על "הורדה".`;
+}
+
+// בודק את סוג הקובץ לפני שליחה למייל. מחזיר true אם אפשר להמשיך,
+// false אם כבר הוצגה הודעה — ואז אין לשלוח בכלל.
+function confirmMailFileSupported(fileName) {
+  const message = getUnsupportedMailFileMessage(fileName);
+  if (!message) return true;
+  showToast(message, true, 8000);
+  return false;
+}
+
 function setButtonLoading(button, loadingText) {
   if (!button) return () => {};
   const originalText = button.textContent;
@@ -1061,6 +1085,11 @@ function initQuickAdd() {
       'quick-add-anon-title',
       'quick-add-anon-date'
     ));
+    // הטופס החיצוני תומך בקובץ בדיוק כמו החלון: אותם שמות, אותו טיפול.
+    // מאפיין accept לא מוגבל בכוונה — רוב סוגי הקבצים אינם בטוחים לפתיחה
+    // אך בטוחים לגמרי להעברה, וכפייה של סינון הייתה מונעת העלאת קבצים
+    // לגיטימיים. השרת הוא שמוודא את הסוג ואת הגודל.
+    initQuickAddFileHint(anonForm);
   }
 
   const modalForm = document.getElementById('quick-add-modal-form');
@@ -1088,7 +1117,7 @@ function initQuickAddFileHint(form) {
     hint.hidden = !file;
     hint.classList.toggle('is-error', !!file && file.size > QUICK_ADD_MAX_FILE_BYTES);
     hint.textContent = file
-      ? describeQuickAddFile(file) + (file.size > QUICK_ADD_MAX_FILE_BYTES ? ' — גדול מדי, עד 10MB' : '')
+      ? describeQuickAddFile(file) + (file.size > QUICK_ADD_MAX_FILE_BYTES ? ` — גדול מדי, עד ${QUICK_ADD_MAX_FILE_LABEL}` : '')
       : '';
   });
 
@@ -1099,8 +1128,13 @@ function initQuickAddFileHint(form) {
   });
 }
 
-// קובץ מצורף בודד (אופציונלי) מתוך טופס — null אם לא נבחר קובץ
-const QUICK_ADD_MAX_FILE_BYTES = 10 * 1024 * 1024;
+// קובץ מצורף בודד (אופציונלי) מתוך טופס — null אם לא נבחר קובץ.
+// התקרה חייבת להיות זהה לזו של השרת (routes/assignments.js) — אחרת
+// הדפדפן יחסום קובץ לגיטימי, או להפך: ישלח קובץ שהשרת ידחה.
+const QUICK_ADD_MAX_FILE_BYTES = 25 * 1024 * 1024;
+
+// טקסט אחד לשתי ההודעות על חריגת גודל, כדי שלא ייווצר פער ביניהן.
+const QUICK_ADD_MAX_FILE_LABEL = `${Math.round(QUICK_ADD_MAX_FILE_BYTES / (1024 * 1024))}MB`;
 
 function getQuickAddAttachment(form) {
   const input = form.querySelector('input[type="file"]');
@@ -1122,7 +1156,7 @@ async function submitQuickAdd(form, subjectId, titleId, dateId, onSuccess) {
   const file = getQuickAddAttachment(form);
 
   if (file && file.size > QUICK_ADD_MAX_FILE_BYTES) {
-    showToast('הקובץ גדול מדי — עד 10MB', true);
+    showToast(`הקובץ גדול מדי — עד ${QUICK_ADD_MAX_FILE_LABEL}`, true);
     return;
   }
 
@@ -1493,9 +1527,12 @@ function renderNoticeAttachments(notice) {
   return `<div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;">${
     files.map(f => {
       const viewLink = f.drive_web_view_link || `https://drive.google.com/file/d/${f.drive_file_id}/view`;
-      // כפתור המייל מוצג רק לקבצים שיש להם רשומה במערכת (id), ולא לשדה הבודד הישן
+      // כפתור המייל מוצג רק לקבצים שיש להם רשומה במערכת (id), ולא לשדה הבודד הישן.
+      // שם הקובץ מועבר ל-JS כערך מוצפן ולא כטקסט חופשי בתוך ה-onclick — שם
+      // קובץ יכול להכיל גרשיים או מרכאות שישברו את המחרוזת.
+      const escapedName = encodeURIComponent(f.original_name || '');
       const mailButton = f.id
-        ? `<button onclick="sendNoticeFileToEmail(${f.id})" class="notice-attachment" style="cursor:pointer;">שלחי לי למייל 📧</button>`
+        ? `<button onclick="sendNoticeFileToEmail(${f.id}, decodeURIComponent('${escapedName}'))" class="notice-attachment" style="cursor:pointer;">שלחי לי למייל 📧</button>`
         : '';
       return `<a class="notice-attachment" href="${viewLink}" target="_blank" rel="noopener">📎 ${normalizeAttachmentName(f.original_name) || 'פתיחת קובץ מצורף'}</a>${mailButton}`;
     }).join('')
@@ -1943,7 +1980,15 @@ async function sendAssignmentToEmail(assignmentId, fileId) {
   if (res.status === 400) {
     const data = await res.json().catch(() => ({}));
     if (data.needsFileChoice && Array.isArray(data.files) && data.files.length > 0) {
-      const chosenId = await chooseAssignmentFile(data.files);
+      // השרת כבר החזיר לנו את שמות הקבצים — מנצלים זאת כדי לחסום סוג
+      // שאינו נתמך עוד לפני ההמתנה לשליחה. אחרת המשתמשת הייתה בוחרת,
+      // ממתינה להורדה מהדרייב, ורק אז מקבלת סירוב על סוג הקובץ.
+      const supported = data.files.filter(f => !getUnsupportedMailFileMessage(f.originalName));
+      if (supported.length === 0) {
+        showToast(getUnsupportedMailFileMessage(data.files[0].originalName), true, 8000);
+        return;
+      }
+      const chosenId = await chooseAssignmentFile(supported);
       if (!chosenId) return;
       return sendAssignmentToEmail(assignmentId, chosenId);
     }
@@ -2002,6 +2047,13 @@ function chooseAssignmentFile(files) {
 
 // שליחת קובץ מהאזור האישי למייל של המשתמשת עצמה (לפי ההגדרות שלה)
 async function sendPersonalFileToEmail(fileId) {
+  // הסוג נבדק מול המטמון של הרשימה, בלי בקשה נוספת. אם הקובץ לא נמצא
+  // במטמון (למשל אחרי רענון) — ממשיכים לשליחה, והשרת כבר יחזיר הודעה.
+  const cached = Array.isArray(personalFilesCache)
+    ? personalFilesCache.find(f => String(f.id) === String(fileId))
+    : null;
+  if (cached && !confirmMailFileSupported(cached.original_name)) return;
+
   try {
     const res = await authFetch(`${API_URL}/personal-files/${fileId}/send-to-email`, {
       method: 'POST',
@@ -2018,8 +2070,11 @@ async function sendPersonalFileToEmail(fileId) {
   }
 }
 
-// שליחת קובץ מצורף של מודעה למייל של המשתמשת עצמה
-async function sendNoticeFileToEmail(fileId) {
+// שליחת קובץ מצורף של מודעה למייל של המשתמשת עצמה.
+// fileName אופציונלי (מגיע מהכפתור) ומאפשר לחסום סוג לא נתמך לפני השליחה.
+async function sendNoticeFileToEmail(fileId, fileName) {
+  if (fileName && !confirmMailFileSupported(fileName)) return;
+
   try {
     const res = await authFetch(`${API_URL}/notices/files/${fileId}/send-to-email`, {
       method: 'POST',

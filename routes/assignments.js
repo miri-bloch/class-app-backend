@@ -10,9 +10,15 @@ const {
 const { auth, optionalAuth } = require('../middleware/auth');
 const { sendBrandedEmailWithAttachment } = require('../services/emailService');
 
+// תקרת הקובץ זהה בכל מסלולי ההעלאה (מטלות, מודעות, סיכומים, קבצים אישיים)
+// כדי שלא ייווצר מצב שבו אותו קובץ עובר במסך אחד ונחסם באחר.
+// הקבצים נשמרים בזיכרון עד ההעברה לדרייב, ולכן התקרה היא גם תקרת הזיכרון
+// של השרת בזמן הבקשה — 25MB היא התקרה שמתואמת עם כל שאר המסלולים.
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
+
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 }
+  limits: { fileSize: MAX_FILE_BYTES }
 });
 
 // מקבל גם את השדה החדש (attachments, מרובה) וגם את הישן (attachment, בודד)
@@ -242,8 +248,9 @@ const quickUpload = (req, res, next) => {
     if (!err) return next();
     if (err instanceof multer.MulterError) {
       const tooBig = err.code === 'LIMIT_FILE_SIZE';
+      const maxMb = Math.round(MAX_FILE_BYTES / (1024 * 1024));
       return res.status(tooBig ? 413 : 400).json({
-        error: tooBig ? 'הקובץ גדול מדי — עד 10MB' : 'לא ניתן לצרף את הקובץ'
+        error: tooBig ? `הקובץ גדול מדי — עד ${maxMb}MB` : 'לא ניתן לצרף את הקובץ'
       });
     }
     console.error(err);
@@ -771,9 +778,12 @@ router.post('/:id/send-to-email', auth, async (req, res) => {
     if (err && err.isDriveError) {
       return res.status(502).json({ error: 'שגיאה בהורדת הקובץ מהדרייב. נסי שוב בעוד רגע.' });
     }
-    // הקובץ ירד מהדרייב בהצלחה, ולכן הכשל הוא בשירות המייל עצמו
+    // הקובץ ירד מהדרייב בהצלחה, ולכן הכשל הוא בשירות המייל עצמו.
+    // מעבירים את הקוד שמגיע משירות המייל ולא קובעים 502 תמיד: קובץ שסוגו
+    // אינו נתמך הוא 400 (קלט שגוי, אין טעם לנסות שוב), בעוד 502 מסמן תקלה
+    // זמנית של השירות. ערבוב השניים גורם למשתמשת לנסות שוב על כשל קבוע.
     if (err && err.isEmailError) {
-      return res.status(502).json({ error: err.message, emailFailed: true });
+      return res.status(err.status || 502).json({ error: err.message, emailFailed: true });
     }
     res.status(500).json({ error: 'שגיאה בשליחת הקובץ למייל' });
   }
