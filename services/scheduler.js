@@ -2,6 +2,12 @@ const cron = require('node-cron');
 const pool = require('../db');
 const { sendHomeworkDigest, sendSleepWeeklyEmail } = require('./emailService');
 const sleepService = require('./sleepService');
+const { runCleanup, summarize } = require('./cleanupService');
+
+// מתזמן הניקוי: 03:20 בכל יום — שעה שבה אין פעילות באתר. לא 00:00,
+// כדי לא להתנגש עם מחיקת המטלות היומית. הזמן יכול להיות בכל סדר: הניקוי
+// אינו תלוי בה, ומחיקה כפולה של אותה שורה פשוט לא מוצאת מה למחוק.
+const CLEANUP_TICK = '20 3 * * *';
 
 // קצב בדיקת המיילים. קבוע כדי שיהיה ברור שהחלון בשאילתה (15 דקות)
 // חייב להתאים לקצב הזה — אחרת או שנפספס שעות, או שנשלח פעמיים.
@@ -27,6 +33,17 @@ function initScheduler() {
       console.log('מטלות שהושלמו ועברו יומיים ממועד הגשתן נמחקו בהצלחה');
     } catch (err) {
       console.error('שגיאה במחיקת מטלות שפג תוקפן:', err);
+    }
+  }, { timezone: 'Asia/Jerusalem' });
+
+  // ניקוי יומי של נתונים מתים. כרגע הכיתה הקיימת יושבת ב-public,
+  // שלב 3 של המעבר לריבוי כיתות יחליף זאת בלולאה פר-כיתה.
+  cron.schedule(CLEANUP_TICK, async () => {
+    try {
+      const result = await runCleanup(pool, 'public');
+      console.log('ניקוי יומי:', summarize(result));
+    } catch (err) {
+      console.error('שגיאה בניקוי היומי (לא עוצר את שאר המתזמן):', err.message);
     }
   }, { timezone: 'Asia/Jerusalem' });
 
