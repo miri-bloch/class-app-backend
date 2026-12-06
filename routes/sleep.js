@@ -246,7 +246,7 @@ async function handleYemot(req, res) {
     // אותו כ-ApiDigit, כ-ApiTime או בכל שם אחר. בלי זה, תצורה שבה השדה מוגדר
     // Time הייתה מקבלת "השעה שהוקשה אינה תקינה" על כל הקשה.
     if (digits === '1') {
-      return handleAutoReport(req, res, callId, phone);
+      return handleAutoReport(req, res, callId, phone, digits);
     }
     if (!digits) {
       // אין ספרות. זו הקריאה הראשונה: ימות שולחת אותה בכניסה לשלוחה,
@@ -300,10 +300,15 @@ async function handleYemot(req, res) {
 // שם הפונקציה הגיוני: התשלום היחיד שהתלמידה משלמת הוא הקשה אחת; השעה עצמה
 // נלקחת מהשיחה. הודות למזהה השיחה (ApiCallId), חזרה נוספת לאותו לילה רק
 // מעדכנת את הרשומה; הדדופליקציה עצמה נעשית ב-markBedtime לפי (user_id, sleep_date).
-async function handleAutoReport(req, res, callId, phone) {
-  // ההקשה בלבד לא קובעת דבר — מי שמקישה משהו שאינו 1 לא רושמת שינה.
-  // (ימות עלולה להחזיר גם את ההקשה הקודמת; לכן בודקים את הערך.)
-  const pressed = String(yemotGet(yemotParams(req), 'ApiDigit') || '').trim();
+async function handleAutoReport(req, res, callId, phone, pressedDigit) {
+  // הערך שכבר זוהה כהקשה מועבר כפרמטר — אסור לקרוא אותו שוב בשם אחד בלבד
+  // (ApiDigit), כי ימות עלולה לשלוח אותו בשם אחר (ApiTime / Api_000). הקריאה
+  // השנייה הייתה מחזירה ריק ומחזירה את ההודעה במקום לרשום שינה.
+  const pressed = String(
+    pressedDigit !== undefined && pressedDigit !== null
+      ? pressedDigit
+      : yemotGet(yemotParams(req), 'ApiDigit') || ''
+  ).trim();
   if (pressed !== '1') {
     const response = buildPromptResponse();
     if (callId) await saveCallResponse(callId, null, null, response, 'prompt');
