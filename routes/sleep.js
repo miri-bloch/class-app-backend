@@ -231,14 +231,6 @@ async function handleYemot(req, res) {
       return yemotText(res, existing.response);
     }
 
-    // דיווח אוטומטי לפי שעת השיחה: ההקשה ('1') מגיעה ב-ApiDigit ואינה שעה,
-    // ולכן אינה נכנסת לבדיקת השעה בכלל. כל שאר המקורות (ApiTime / Api_000)
-    // הם מסלול ההקשה הידני הישן.
-    const autoPressed = yemotGet(params, 'ApiDigit');
-    if (autoPressed !== undefined && autoPressed !== null && String(autoPressed).trim() !== '') {
-      return handleAutoReport(req, res, callId, phone);
-    }
-
     // הספרות מגיעות בשם שהוגדר בשדה הראשון של api_000. בפועל ימות משתמשת
     // בשם הזה כמו שהוא — לפעמים `Digit` (⇒ ApiDigit) ולפעמים `Time` (⇒ ApiTime).
     // לכן בודקים את כל השמות האפשריים ולא מסתמכים על אחד.
@@ -249,10 +241,10 @@ async function handleYemot(req, res) {
     }
     const digits = rawDigits !== undefined && rawDigits !== null ? String(rawDigits).trim() : '';
 
-    // ערך "1" אינו שעה חוקית (שעה מורכבת מלפחות ארבע ספרות, למשל "2230"),
-    // ולכן "1" הוא אישור ההקשה — לא משנה אם ימות שלחה אותו כ-ApiDigit,
-    // כ-ApiTime או בכל שם אחר. בלי זה, תצורה שבה השדה מוגדר Time הייתה
-    // מקבלת "השעה שהוקשה אינה תקינה" על כל הקשה.
+    // דיווח אוטומטי: ההקשה ("1") אינה שעה חוקית — שעה מורכבת מלפחות ארבע
+    // ספרות (למשל "2230") — ולכן "1" הוא אישור ההקשה, לא משנה אם ימות שלחה
+    // אותו כ-ApiDigit, כ-ApiTime או בכל שם אחר. בלי זה, תצורה שבה השדה מוגדר
+    // Time הייתה מקבלת "השעה שהוקשה אינה תקינה" על כל הקשה.
     if (digits === '1') {
       return handleAutoReport(req, res, callId, phone);
     }
