@@ -115,7 +115,6 @@ router.patch('/me/settings', auth, async (req, res) => {
 //      api_000_send=yes
 //      api_000_retry=0
 //      api_000_time=8
-//      api_add_0=secret=<ערך SLEEP_PHONE_SECRET>
 //      api_hangup_send=no
 //      api_end_goto=/<תיקיית סיום>
 //    ההקשה מגיעה כ-ApiDigit (=1), והיא נקראת handleAutoReport.
@@ -133,20 +132,19 @@ router.patch('/me/settings', auth, async (req, res) => {
 //   התשובה חייבת להיות טקסט פשוט (id_list_message=...), אחרת ימות מדווחת
 //   "אין מענה משרת API". הטקסט ב-t- בלי נקודה ובלי מקף.
 
-const PHONE_SECRET = process.env.SLEEP_PHONE_SECRET || '';
 const SLEEP_END_FOLDER = process.env.SLEEP_YEMOT_END_FOLDER || '/5/8';
 
 function yemotText(res, text) {
   res.type('text/plain; charset=utf-8').send(text);
 }
 
-// זיהוי מקור: ימות שולחת User-Agent ייחודי. אם הוגדר סוד, גם הוא נדרש.
-// לא חוסמים לפי IP — ימות עשויה לשלוח מכמה כתובות.
+// זיהוי מקור: ימות שולחת User-Agent ייחודי (yemot-core-api/1.0). הזיהוי לפי
+// ה-User-Agent בלבד, כדי שהקו לא ייחסם אם תצורת ימות אינה שולחת סוד, או
+// ששולחת אותו בגוף הבקשה במקום בכתובת. לא חוסמים לפי IP — ימות עשויה לשלוח
+// מכמה כתובות.
 function isYemotRequest(req) {
   const ua = String(req.headers['user-agent'] || '').toLowerCase();
-  const hasYemotAgent = ua.includes('yemot');
-  const secretOk = !PHONE_SECRET || req.query?.secret === PHONE_SECRET;
-  return hasYemotAgent && secretOk;
+  return ua.includes('yemot');
 }
 
 // מבטיח רשומת שיחה קיימת ומחזיר אותה. INSERT ... ON CONFLICT כדי ששתי
