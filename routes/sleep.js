@@ -103,33 +103,33 @@ router.patch('/me/settings', auth, async (req, res) => {
 
 // ---------- קו ימות המשיח ----------
 //
-// תצורת השלוחה (extension) בימות:
-//   type=api
-//   api_link=https://<domain>/api/sleep/yemot
-//   api_url_post=yes
-//   api_000=Time,no,Time,4,4,10,yes,yes
-//   api_add_0=secret=<ערך SLEEP_PHONE_SECRET>
-//   api_hangup_send=no
-//   api_end_goto=/<תיקיית סיום>
+// המטפל תומך בשני סוגי שלוחה, ולכן אין צורך לשנות קוד אם עוברים ביניהם:
 //
-// הסבר ל-api_000 (הערכים מופרדים בפסיק, לפי סדר):
-//   Time  - שם הפרמטר שבו יגיעו הספרות. כלומר ההקשה תגיע כ-ApiTime.
-//   no    - לא להשתמש בהקשה קודמת אם קיימת
-//   Time  - סוג הנתון: שעה (משמיע "עשרים ושתיים שלושים" לאישור)
-//   4,4   - מקסימום ומינימום 4 ספרות (חובה לשעה)
-//   10    - המתנה של 10 שניות להקשה
-//   yes   - חסימת מקש כוכבית
-//   yes   - חסימת האפס הבודד
-//   api_add_0 חייב להיות בפורמט <שם>=<ערך> (זה פרמטר לכל בקשה).
-//   api_000_send חייב להישאר דלוק כדי שההקשה תגיע אלינו.
+// א. שלוחת דיווח אוטומטי (המומלצת) — הקשה אחת בלבד, והשעה נלקחת מהשיחה:
+//      type=api
+//      api_link=https://<domain>/api/sleep/yemot
+//      api_url_post=yes
+//      api_call_id_send=yes
+//      api_phone_send=yes
+//      api_000=Digit,no,Time,no,yes,3,1     ← שם פרמטר Digit, הקשה אחת
+//      api_000_send=yes
+//      api_000_retry=0
+//      api_000_time=8
+//      api_add_0=secret=<ערך SLEEP_PHONE_SECRET>
+//      api_hangup_send=no
+//      api_end_goto=/<תיקיית סיום>
+//    ההקשה מגיעה כ-ApiDigit (=1), והיא נקראת handleAutoReport.
 //
-// הזרימה:
-//   1. שיחה נכנסת → ימות משמיעה את 000.wav ומקישה 4 ספרות (השעה, למשל 2230),
-//      ואז שולחת לנו שוב, והפעם עם Api_000=<הספרות>.
+// ב. שלוחת הקשה ידנית של השעה (התצורה הוותיקה):
+//      api_000=Time,no,Time,4,4,10,yes,yes
+//    ההקשה מגיעה כ-ApiTime (=למשל 2230).
+//
+// בשני המקרים:
+//   1. שיחה נכנסת → ימות מקישה ומשמיעה 000.wav, ואז שולחת לנו בקשה.
 //   2. אנחנו רושמים את השינה ומחזירים הודעה קולית + מעבר לתיקיית הסיום.
+//      התשובה חייבת להיות טקסט פשוט (id_list_message=...&go_to_folder=...),
+//      אחרת ימות מדווחת "אין מענה משרת API".
 //   3. כל תשובה נשמרת לפי ApiCallId; בקשת retry מקבלת את אותה תשובה בדיוק.
-//
-// שלב 2 מזוהה לפי Api_000 שקיים ולא ריק — ולכן Api_000_send חייב להישאר דלוק.
 
 const PHONE_SECRET = process.env.SLEEP_PHONE_SECRET || '';
 const SLEEP_END_FOLDER = process.env.SLEEP_YEMOT_END_FOLDER || '/5/8';
@@ -172,8 +172,16 @@ async function saveCallResponse(callId, userId, sleepDate, response, step) {
   );
 }
 
+// ימות שולחת עם api_url_post=yes את הפרמטרים בגוף הבקשה (form-urlencoded),
+// אבל המטפל נכתב במקור לקרוא אותם מ-req.query. קוראים משניהם כדי ששני
+// סוגי התצורה יעבדו. req.query נשאר בעדיפות (שם גם מגיע ה-secret).
+function yemotParams(req) {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  return { ...body, ...(req.query || {}) };
+}
+
 async function handleYemot(req, res) {
-  const params = req.query || {};
+  const params = yemotParams(req);
 
   if (!isYemotRequest(req)) {
     console.warn('בקשת קו שינה נדחתה — מקור לא מזוהה:', req.headers['user-agent'], clientIp(req));
@@ -195,17 +203,21 @@ async function handleYemot(req, res) {
       return yemotText(res, existing.response);
     }
 
-    // שלב 1: אין עדיין ספרות — מבקשים את השעה.
-    // הספרות מגיעות בשם שהוגדר בשדה הראשון של api_000 (בתצורה שלנו: ApiTime).
-    // Api_000 נבדק כגיבוי למקרה שהשדה הראשון הושאר ריק — אז ימות שולחת Api_000.
+    // דיווח אוטומטי לפי שעת השיחה: ההקשה היחידה ('1') לא נועדה להיות שעה, ולכן
+    // היא מגיעה ב-ApiDigit ואינה נכנסת לבדיקת השעה בכלל. כל שאר המקורות
+    // (ApiTime / Api_000) הם מסלול ההקשה הידני הישן.
+    const autoPressed = params.ApiDigit;
+    if (autoPressed !== undefined && autoPressed !== null && String(autoPressed).trim() !== '') {
+      return handleAutoReport(req, res, callId, phone);
+    }
+
+    // הספרות מגיעות בשם שהוגדר בשדה הראשון של api_000 (ApiTime), עם Api_000 כגיבוי.
     const rawDigits = params.ApiTime !== undefined ? params.ApiTime : params.Api_000;
     const digits = rawDigits !== undefined && rawDigits !== null ? String(rawDigits).trim() : '';
     if (!digits) {
-      // לא אמורים להגיע לכאן כשהשלוחה מוגדרת עם api_000 — ימות משמיעה את
-      // 000.wav ומקישה, ושולחת שוב רק בשלב שאחרי ההקשה. כגיבוי: מבקשים שיחה חוזרת.
-      const response = `id_list_message=t-לא נקלטו ספרות, נא להתקשר שוב&go_to_folder=${SLEEP_END_FOLDER}`;
-      if (callId) await saveCallResponse(callId, null, null, response, 'no_digits');
-      return yemotText(res, response);
+      // שלוחת "דיווח אוטומטי": השיחה עצמה היא הדיווח. ההקשה של ימות מגיעה מיד
+      // עם הכניסה לשלוחה, ולכן השעה שנשמרת היא שעת השיחה (שעון ישראל).
+      return handleAutoReport(req, res, callId, phone);
     }
 
     const user = await sleepService.getUserByPhone(phone);
@@ -224,6 +236,7 @@ async function handleYemot(req, res) {
 
     let response;
     if (!result.ok) {
+      // מסלול ההקשה: השעה עצמה הוקשה ולכן עלולה להיות מחוץ לחלון הלילה.
       response = `id_list_message=t-השעה שהוקשה אינה תקינה.&go_to_folder=${SLEEP_END_FOLDER}`;
     } else {
       // הודעה קולית קצרה אחת. טקסט ב-t- חייב להיות בלי נקודה ובלי מקף.
@@ -238,6 +251,39 @@ async function handleYemot(req, res) {
     // תשובה קצרה ולא זורקת — כדי שהשיחה לא תיקטע בשקט
     return yemotText(res, `id_list_message=t-אירעה תקלה, נסי שוב בעוד רגע&go_to_folder=${SLEEP_END_FOLDER}`);
   }
+}
+
+// ---------- שלוחת דיווח אוטומטי: הקשה אחת מרשה את הרישום ----------
+
+// הרעיון: השלוחה מוגדרת עם api_000 של הקשה אחת בלבד ("לחצי 1 כדי לרשום").
+// הספרות שמגיעות הן '1', והיא לא שעה — לכן אין לתקף אותן כשעה, אלא לרשום
+// את שעת השיחה (שעון ישראל) ולהחזיר את התשובה הקולית.
+//
+// שם הפונקציה הגיוני: התשלום היחיד שהתלמידה משלמת הוא הקשה אחת; השעה עצמה
+// נלקחת מהשיחה. הודות למזהה השיחה (ApiCallId), חזרה נוספת לאותו לילה רק
+// מעדכנת את הרשומה; הדדופליקציה עצמה נעשית ב-markBedtime לפי (user_id, sleep_date).
+async function handleAutoReport(req, res, callId, phone) {
+  const user = await sleepService.getUserByPhone(phone);
+  if (!user) {
+    const response = `id_list_message=t-המספר הזה אינו רשום במבצע&go_to_folder=${SLEEP_END_FOLDER}`;
+    if (callId) await saveCallResponse(callId, null, null, response, 'unknown_phone');
+    return yemotText(res, response);
+  }
+
+  const result = await sleepService.markBedtime({
+    userId: user.id,
+    bedtime: sleepService.currentTimeDigits(),
+    source: 'phone',
+    targetMinutes: sleepService.bedtimeToMinutes(user.sleep_target_time),
+  });
+
+  // טקסט ב-t- חייב להיות בלי נקודה ובלי מקף (פורמט ימות)
+  const response = result.ok
+    ? `id_list_message=t-נרשם, לילה טוב&go_to_folder=${SLEEP_END_FOLDER}`
+    : `id_list_message=t-אינו זמן דיווח שינה&go_to_folder=${SLEEP_END_FOLDER}`;
+
+  if (callId) await saveCallResponse(callId, user.id, result.sleepDate || null, response, 'done');
+  return yemotText(res, response);
 }
 
 // ימות יכולה לשלוח POST (api_url_post=yes) או GET. שני המסלולים לאותו מטפל.

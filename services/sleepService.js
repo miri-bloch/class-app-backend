@@ -80,6 +80,13 @@ function logicalSleepDate(date = new Date()) {
   return d.toISOString().slice(0, 10);
 }
 
+// שעת השיחה לפי שעון ישראל, בפורמט "HHMM" — למשל 00:07 → "0007".
+// משמש את קו השינה כשמדווחים אוטומטית לפי שעת השיחה, בלי הקשת ספרות.
+function currentTimeDigits(date = new Date()) {
+  const p = toLocalParts(date);
+  return `${String(p.hour).padStart(2, '0')}${String(p.minute).padStart(2, '0')}`;
+}
+
 // ---------- ולידציה ----------
 
 // שעת שינה חוקית: 16:00 עד 03:59 (כלומר לפני שעת ה-ROLLOVER).
@@ -94,7 +101,7 @@ function isSleepWindow(minutes) {
 function validateReport(rawBedtime) {
   const minutes = bedtimeToMinutes(rawBedtime);
   if (minutes === null) {
-    return { ok: false, error: 'שעת השינה אינה בפורמט תקין (למשל 22:30)' };
+    return { ok: false, error: 'שעת השינה אינה בפורמט תקין (למשל 00:30)' };
   }
   if (!isSleepWindow(minutes)) {
     return { ok: false, error: 'נראה שזו שעת בוקר — יש להזין שעת שינה של הערב או הלילה' };
@@ -412,6 +419,7 @@ module.exports = {
   toLocalParts,
   bedtimeToMinutes,
   minutesToTime,
+  currentTimeDigits,
   comparableMinutes,
   logicalSleepDate,
   validateReport,
