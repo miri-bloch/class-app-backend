@@ -124,12 +124,14 @@ router.patch('/me/settings', auth, async (req, res) => {
 //      api_000=Time,no,Time,4,4,10,yes,yes
 //    ההקשה מגיעה כ-ApiTime (=למשל 2230).
 //
-// בשני המקרים:
-//   1. שיחה נכנסת → ימות מקישה ומשמיעה 000.wav, ואז שולחת לנו בקשה.
-//   2. אנחנו רושמים את השינה ומחזירים הודעה קולית + מעבר לתיקיית הסיום.
-//      התשובה חייבת להיות טקסט פשוט (id_list_message=...&go_to_folder=...),
-//      אחרת ימות מדווחת "אין מענה משרת API".
+// הזרימה הרצויה (שלוחה א):
+//   1. שיחה נכנסת → ימות שולחת בקשה ראשונה, בלי הקשה.
+//      אנחנו עונים בהנחיה "לעדכון שעת השינה לעכשיו הקישי 1" — ואיננו רושמים דבר.
+//   2. הבתה מקישה 1 → ימות שולחת בקשה שנייה (ApiCallId אחר) עם ApiDigit=1.
+//      אנחנו רושמים את שעת השיחה, ועונים בברכה ובנתונים האישיים שלה.
 //   3. כל תשובה נשמרת לפי ApiCallId; בקשת retry מקבלת את אותה תשובה בדיוק.
+//   התשובה חייבת להיות טקסט פשוט (id_list_message=...), אחרת ימות מדווחת
+//   "אין מענה משרת API". הטקסט ב-t- בלי נקודה ובלי מקף.
 
 const PHONE_SECRET = process.env.SLEEP_PHONE_SECRET || '';
 const SLEEP_END_FOLDER = process.env.SLEEP_YEMOT_END_FOLDER || '/5/8';
@@ -180,6 +182,30 @@ function yemotParams(req) {
   return { ...body, ...(req.query || {}) };
 }
 
+// קריאת פרמטר בלי תלות ברישיות או בגרשיים. ימות לא מבטיחה שם שדה קבוע:
+// בפועל אלה מגיעים לפעמים כ-`api_000` (כמו בכתוב בהגדרה) ולפעמים
+// כ-`Api_000`, ולכן מנרמלים את המפתחות ומשווים באותיות קטנות.
+function yemotGet(params, name) {
+  const wanted = name.toLowerCase();
+  for (const [key, value] of Object.entries(params)) {
+    if (key.toLowerCase() === wanted) return value;
+  }
+  return undefined;
+}
+
+// התשובה לקריאה הראשונה (לפני ההקשה): ההנחיה להקיש 1. אינה רושמת שינה.
+function buildPromptResponse() {
+  return 'id_list_message=t-לעדכון שעת השינה לעכשיו הקישי 1';
+}
+
+// כל המפתחות שהגיעו מבחוץ — אך ורק כדי לתעד בלוג את התצורה של ימות.
+function yemotKeyList(params) {
+  return Object.entries(params)
+    .filter(([key]) => key.toLowerCase() !== 'secret')
+    .map(([key, value]) => `${key}=${String(value).slice(0, 40)}`)
+    .join(' & ');
+}
+
 async function handleYemot(req, res) {
   const params = yemotParams(req);
 
@@ -188,8 +214,12 @@ async function handleYemot(req, res) {
     return res.status(403).type('text/plain; charset=utf-8').send('forbidden');
   }
 
-  const callId = String(params.ApiCallId || '').slice(0, 64);
-  const phone = String(params.ApiPhone || '').replace(/\D/g, '').slice(0, 20);
+  // תיעוד התצורה בפועל — קריטי לאיבחון: אם ההקשה מגיעה בלי הספרות,
+  // הרשימה כאן מראה בדיוק מה ימות שלחה ואיזה שם שדה השתמשה בו.
+  console.log('קו שינה — בקשת ימות:', yemotKeyList(params) || '(בלי פרמטרים)');
+
+  const callId = String(yemotGet(params, 'ApiCallId') || '').slice(0, 64);
+  const phone = String(yemotGet(params, 'ApiPhone') || '').replace(/\D/g, '').slice(0, 20);
   if (!callId) {
     // בלי מזהה שיחה אין דרך למנוע כפילות — ממשיכים בלי אידמפוטנטיות
     console.warn('בקשת קו שינה ללא ApiCallId');
@@ -203,26 +233,36 @@ async function handleYemot(req, res) {
       return yemotText(res, existing.response);
     }
 
-    // דיווח אוטומטי לפי שעת השיחה: ההקשה היחידה ('1') לא נועדה להיות שעה, ולכן
-    // היא מגיעה ב-ApiDigit ואינה נכנסת לבדיקת השעה בכלל. כל שאר המקורות
-    // (ApiTime / Api_000) הם מסלול ההקשה הידני הישן.
-    const autoPressed = params.ApiDigit;
+    // דיווח אוטומטי לפי שעת השיחה: ההקשה ('1') מגיעה ב-ApiDigit ואינה שעה,
+    // ולכן אינה נכנסת לבדיקת השעה בכלל. כל שאר המקורות (ApiTime / Api_000)
+    // הם מסלול ההקשה הידני הישן.
+    const autoPressed = yemotGet(params, 'ApiDigit');
     if (autoPressed !== undefined && autoPressed !== null && String(autoPressed).trim() !== '') {
       return handleAutoReport(req, res, callId, phone);
     }
 
-    // הספרות מגיעות בשם שהוגדר בשדה הראשון של api_000 (ApiTime), עם Api_000 כגיבוי.
-    const rawDigits = params.ApiTime !== undefined ? params.ApiTime : params.Api_000;
+    // הספרות מגיעות בשם שהוגדר בשדה הראשון של api_000. בפועל ימות משתמשת
+    // בשם הזה כמו שהוא — לפעמים `Time` (⇒ ApiTime) ולפעמים `api_000` עצמו.
+    // לכן בודקים את כל השמות האפשריים ולא מסתמכים על אחד.
+    let rawDigits;
+    for (const name of ['ApiTime', 'Api_000', 'api_000', 'Api000', 'ApiExtension']) {
+      const value = yemotGet(params, name);
+      if (value !== undefined && value !== null && String(value).trim() !== '') { rawDigits = value; break; }
+    }
     const digits = rawDigits !== undefined && rawDigits !== null ? String(rawDigits).trim() : '';
     if (!digits) {
-      // שלוחת "דיווח אוטומטי": השיחה עצמה היא הדיווח. ההקשה של ימות מגיעה מיד
-      // עם הכניסה לשלוחה, ולכן השעה שנשמרת היא שעת השיחה (שעון ישראל).
-      return handleAutoReport(req, res, callId, phone);
+      // אין ספרות. זו הקריאה הראשונה: ימות שולחת אותה בכניסה לשלוחה,
+      // לפני ההקשה. אסור לרשום כאן שינה — אחרת ההודעה "לילה טוב" נאמרת
+      // לפני שהבתה הקישה. רק מבקשים להקיש 1. ההקשה תגיע כ-ApiDigit
+      // בבקשה נפרדת (עם ApiCallId אחר), ושם השעה נרשמת.
+      const response = buildPromptResponse();
+      if (callId) await saveCallResponse(callId, null, null, response, 'prompt');
+      return yemotText(res, response);
     }
 
     const user = await sleepService.getUserByPhone(phone);
     if (!user) {
-      const response = `id_list_message=t-המספר הזה אינו רשום במבצע. יש לפנות למזכירות לעדכון המספר.&go_to_folder=${SLEEP_END_FOLDER}`;
+      const response = `id_list_message=t-המספר הזה אינו רשום במבצע&go_to_folder=${SLEEP_END_FOLDER}`;
       if (callId) await saveCallResponse(callId, null, null, response, 'unknown_phone');
       return yemotText(res, response);
     }
@@ -237,7 +277,7 @@ async function handleYemot(req, res) {
     let response;
     if (!result.ok) {
       // מסלול ההקשה: השעה עצמה הוקשה ולכן עלולה להיות מחוץ לחלון הלילה.
-      response = `id_list_message=t-השעה שהוקשה אינה תקינה.&go_to_folder=${SLEEP_END_FOLDER}`;
+      response = `id_list_message=t-השעה שהוקשה אינה תקינה&go_to_folder=${SLEEP_END_FOLDER}`;
     } else {
       // הודעה קולית קצרה אחת. טקסט ב-t- חייב להיות בלי נקודה ובלי מקף.
       // פרטי הקריאה (שעה, רצף) מוצגים באתר, לא בשיחה.
@@ -263,6 +303,15 @@ async function handleYemot(req, res) {
 // נלקחת מהשיחה. הודות למזהה השיחה (ApiCallId), חזרה נוספת לאותו לילה רק
 // מעדכנת את הרשומה; הדדופליקציה עצמה נעשית ב-markBedtime לפי (user_id, sleep_date).
 async function handleAutoReport(req, res, callId, phone) {
+  // ההקשה בלבד לא קובעת דבר — מי שמקישה משהו שאינו 1 לא רושמת שינה.
+  // (ימות עלולה להחזיר גם את ההקשה הקודמת; לכן בודקים את הערך.)
+  const pressed = String(yemotGet(yemotParams(req), 'ApiDigit') || '').trim();
+  if (pressed !== '1') {
+    const response = buildPromptResponse();
+    if (callId) await saveCallResponse(callId, null, null, response, 'prompt');
+    return yemotText(res, response);
+  }
+
   const user = await sleepService.getUserByPhone(phone);
   if (!user) {
     const response = `id_list_message=t-המספר הזה אינו רשום במבצע&go_to_folder=${SLEEP_END_FOLDER}`;
@@ -270,20 +319,80 @@ async function handleAutoReport(req, res, callId, phone) {
     return yemotText(res, response);
   }
 
+  const bedtime = sleepService.currentTimeDigits();
   const result = await sleepService.markBedtime({
     userId: user.id,
-    bedtime: sleepService.currentTimeDigits(),
+    bedtime,
     source: 'phone',
     targetMinutes: sleepService.bedtimeToMinutes(user.sleep_target_time),
   });
 
   // טקסט ב-t- חייב להיות בלי נקודה ובלי מקף (פורמט ימות)
-  const response = result.ok
-    ? `id_list_message=t-נרשם, לילה טוב&go_to_folder=${SLEEP_END_FOLDER}`
-    : `id_list_message=t-אינו זמן דיווח שינה&go_to_folder=${SLEEP_END_FOLDER}`;
+  let response;
+  if (!result.ok) {
+    response = `id_list_message=t-אינו זמן דיווח שינה&go_to_folder=${SLEEP_END_FOLDER}`;
+  } else {
+    const stats = await getCallStats(user.id);
+    response = `id_list_message=t-${stats}&go_to_folder=${SLEEP_END_FOLDER}`;
+  }
 
   if (callId) await saveCallResponse(callId, user.id, result.sleepDate || null, response, 'done');
   return yemotText(res, response);
+}
+
+// הנוסח אחרי ההקשה: ברכה, עידוד קצר, והנתונים האישיים שלה — השעה שנרשמה,
+// ההשוואה לשבעת הימים הקודמים, הרצף ושיעור העמידה ביעד. כל המספרים מגיעים
+// מהמסד ואינם מומצאים.
+//
+// חשוב: הטקסט נאמר בתוך פרמטר t- של ימות, ושם נקודה או מקף עלולים לחתוך
+// את ההודעה. לכן סימן המינוס מוחלף תמיד במילים, ומספרים כמו "30" נכתבים
+// במילים ("שלושים") — אין בו מקף.
+async function getCallStats(userId) {
+  const stats = await sleepService.getUserStats(userId, 60);
+  const parts = ['לילה טוב'];
+
+  // מספרים קטנים במילים — כדי שלא ייווצר מקף כמו ב-"30 הימים".
+  const WORDS = ['אפס', 'אחת', 'שתיים', 'שלוש', 'ארבע', 'חמש', 'שש', 'שבע', 'שמונה', 'תשע', 'עשר'];
+  const inWords = (n) => WORDS[n] || String(n);
+
+  // עידוד לפי השיפור: חיובי ⇒ הקדימה, שלילי ⇒ איחרה, null ⇒ אין עדיין השוואה.
+  // ההשוואה דורשת שתי תקופות של דיווחים; עד אז אין מה להשוות.
+  if (stats.improvementMinutes === null) {
+    parts.push('כל לילה שנרשם נחשב, ממשיכי ככה');
+  } else {
+    const minutes = Math.abs(stats.improvementMinutes);
+    const hh = Math.floor(minutes / 60);
+    const mm = minutes % 60;
+    // "שעה" ביחיד, "שעתיים" בזוג, "שעות" מעבר לכך
+    const hourWord = (n) => (n === 1 ? 'שעה' : n === 2 ? 'שעתיים' : `${n} שעות`);
+    const amount = hh && mm ? `${hourWord(hh)} ו ${mm} דקות`
+      : hh ? hourWord(hh)
+        : `${mm} דקות`;
+    // "ב" נחוץ לפני שם עצם ("ב שעה", "ב שעתיים") ולא לפני מספר
+    // ("ב 45 דקות") — אחרת ההודעה נשמעת עילגת.
+    const lead = hh ? 'ב ' : '';
+    if (minutes === 0) {
+      parts.push('בשבוע האחרון שמרת על אותה שעה בדיוק, כל הכבוד');
+    } else if (stats.improvementMinutes > 0) {
+      parts.push(`בשבוע האחרון הקדמת את שעת השינה ${lead}${amount} לעומת השבוע שלפני, כל הכבוד`);
+    } else {
+      parts.push(`בשבוע האחרון נרדמת ${amount} אחרי השבוע שלפני, מחר עוד תתפסי את הקצב`);
+    }
+  }
+
+  // השעה של הלילה הזה — קיימת תמיד כשהדיווח הצליח
+  if (stats.tonight?.bedtime) {
+    parts.push(`הלילה נרשמה שעת שינה ${stats.tonight.bedtime}`);
+  }
+  // רצף ושיעור הצלחה נאמרים רק כשיש איתם מספר אמיתי
+  if (stats.streak > 0) {
+    parts.push(`יש לך רצף של ${stats.streak} ${stats.streak === 1 ? 'לילה' : 'לילות'} בזמן`);
+  }
+  if (stats.totalNights > 1) {
+    parts.push(`ב ${inWords(30)} הימים האחרונים עמדת ביעד ב ${stats.onTimeRate} אחוז מהלילות`);
+  }
+
+  return parts.join(', ');
 }
 
 // ימות יכולה לשלוח POST (api_url_post=yes) או GET. שני המסלולים לאותו מטפל.
