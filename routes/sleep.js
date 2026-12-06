@@ -240,14 +240,22 @@ async function handleYemot(req, res) {
     }
 
     // הספרות מגיעות בשם שהוגדר בשדה הראשון של api_000. בפועל ימות משתמשת
-    // בשם הזה כמו שהוא — לפעמים `Time` (⇒ ApiTime) ולפעמים `api_000` עצמו.
+    // בשם הזה כמו שהוא — לפעמים `Digit` (⇒ ApiDigit) ולפעמים `Time` (⇒ ApiTime).
     // לכן בודקים את כל השמות האפשריים ולא מסתמכים על אחד.
     let rawDigits;
-    for (const name of ['ApiTime', 'Api_000', 'api_000', 'Api000', 'ApiExtension']) {
+    for (const name of ['ApiDigit', 'ApiTime', 'Api_000', 'api_000', 'Api000', 'ApiExtension']) {
       const value = yemotGet(params, name);
       if (value !== undefined && value !== null && String(value).trim() !== '') { rawDigits = value; break; }
     }
     const digits = rawDigits !== undefined && rawDigits !== null ? String(rawDigits).trim() : '';
+
+    // ערך "1" אינו שעה חוקית (שעה מורכבת מלפחות ארבע ספרות, למשל "2230"),
+    // ולכן "1" הוא אישור ההקשה — לא משנה אם ימות שלחה אותו כ-ApiDigit,
+    // כ-ApiTime או בכל שם אחר. בלי זה, תצורה שבה השדה מוגדר Time הייתה
+    // מקבלת "השעה שהוקשה אינה תקינה" על כל הקשה.
+    if (digits === '1') {
+      return handleAutoReport(req, res, callId, phone);
+    }
     if (!digits) {
       // אין ספרות. זו הקריאה הראשונה: ימות שולחת אותה בכניסה לשלוחה,
       // לפני ההקשה. אסור לרשום כאן שינה — אחרת ההודעה "לילה טוב" נאמרת
