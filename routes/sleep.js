@@ -209,6 +209,112 @@ function buildPromptResponse() {
   return 'id_list_message=t-לעדכון שעת השינה לעכשיו הקישי 1';
 }
 
+// API של מצב אישי — שלוחה "מה המצב שלי".
+//
+// כל בקשה כאן היא הקראה בלבד: אין הקשה, אין רישום, אין שינוי בנתונים.
+// לכן המסלול קורא לעצמו בלבד (GET או POST) ומחזיר תשובה אחת. התשובה נבנית
+// מאותו getUserStats שמזין את מסך השינה באתר — האתר והקו תמיד אומרים אותו דבר.
+//
+// הטלפון מגיע כ-ApiPhone, והזיהוי לפי 9 הספרות האחרונות בדיוק כמו ברישום.
+// אם המספר אינו רשום — הודעה אחת ניטרלית והמשך לשלוחת הסיום; אין שמות
+// של בנות אחרות ואין מידע על אף אחת אחרת.
+//
+// המספרים נאמרים במילים (חמישה לילות, שבעים אחוז) ולא בספרות: בקראת ימות
+// ספרות מתנגשות בפורמט t-, ומקף או נקודה עלולים לחתוך את ההודעה.
+const ORDINAL_WORDS = [
+  'אפס', 'אחד', 'שניים', 'שלושה', 'ארבעה', 'חמישה', 'שישה', 'שבעה', 'שמונה',
+  'תשעה', 'עשרה', 'אחד עשר', 'שנים עשר', 'שלושה עשר', 'ארבעה עשר', 'חמישה עשר',
+];
+
+function numberInWords(n) {
+  const value = Math.max(0, Math.min(999, Math.round(Number(n) || 0)));
+  if (value < ORDINAL_WORDS.length) return ORDINAL_WORDS[value];
+  if (value < 100) {
+    const tens = ['', '', 'עשרים', 'שלושים', 'ארבעים', 'חמישים', 'שישים', 'שבעים', 'שמונים', 'תשעים'];
+    const ones = ['', 'אחד', 'שניים', 'שלושה', 'ארבעה', 'חמישה', 'שישה', 'שבעה', 'שמונה', 'תשעה'];
+    const t = Math.floor(value / 10);
+    const o = value % 10;
+    return o ? `${tens[t]} ו ${ones[o]}` : tens[t];
+  }
+  const hundreds = ['', 'מאה', 'מאתיים', 'שלוש מאות', 'ארבע מאות', 'חמש מאות',
+    'שש מאות', 'שבע מאות', 'שמונה מאות', 'תשע מאות'];
+  const h = Math.floor(value / 100);
+  const rest = value % 100;
+  return rest ? `${hundreds[h]} ו ${numberInWords(rest)}` : hundreds[h];
+}
+
+// ברכה לפי שעה מקומית — "בוקר טוב" / "צהריים טובים" / "ערב טוב".
+function greetingForNow() {
+  const { hour } = sleepService.toLocalParts(new Date());
+  if (hour < 11) return 'בוקר טוב';
+  if (hour < 16) return 'צהריים טובים';
+  return 'ערב טוב';
+}
+
+async function handleStatus(req, res) {
+  const params = yemotParams(req);
+
+  if (!isYemotRequest(req)) {
+    console.warn('בקשת מצב אישי נדחתה — מקור לא מזוהה:', req.headers['user-agent'], clientIp(req));
+    return res.status(403).type('text/plain; charset=utf-8').send('forbidden');
+  }
+  console.log('קו שינה — מצב אישי:', yemotKeyList(params) || '(בלי פרמטרים)');
+
+  const phone = String(yemotGet(params, 'ApiPhone') || '').replace(/\D/g, '').slice(0, 20);
+  const end = `&go_to_folder=${SLEEP_END_FOLDER}`;
+
+  try {
+    const user = await sleepService.getUserByPhone(phone);
+    if (!user) {
+      return yemotText(res, `id_list_message=t-המספר הזה אינו רשום במבצע${end}`);
+    }
+
+    // השם הפרטי בלבד — נוח יותר לקול, ופונה לבת כמו חברה
+    const firstName = String(user.full_name || '').trim().split(/\s+/)[0] || 'החברה שלנו';
+    const stats = await sleepService.getUserStats(user.id, 60);
+    const parts = [`${greetingForNow()} ${firstName}`];
+
+    if (!stats.totalNights) {
+      parts.push('עוד אין לך דיווחים בקו, התקשרי שוב הלילה והקישי אחת כדי להתחיל');
+    } else {
+      // הלילה האחרון והרצף
+      if (stats.lastNight?.bedtime) {
+        parts.push(`הלילה האחרון שנרשם הוא שעה ${stats.lastNight.bedtime}`);
+      }
+      if (stats.streak > 0) {
+        // "לילה אחד" ולא "אחד לילה"; מעל 1 — "שניים לילות", "חמישה לילות"
+        const streakText = stats.streak === 1 ? 'לילה אחד' : `${numberInWords(stats.streak)} לילות`;
+        parts.push(`יש לך רצף של ${streakText} בזמן`);
+      } else {
+        parts.push('הרצף נשבר לאחרונה, מחר מתחילים רצף חדש');
+      }
+      // הלילה הקרוב — האם כבר נרשמה
+      if (stats.tonight?.bedtime) {
+        parts.push(`הלילה כבר נרשמת, שעה ${stats.tonight.bedtime}, אפשר ללכת לישון בשקט`);
+      } else {
+        parts.push('עוד לא נרשמת הלילה, זכרי להקיש אחת לפני השינה');
+      }
+      // שעת השינה הממוצעת — תמיד כשקיים
+      if (stats.averageBedtime) {
+        parts.push(`שעת השינה הממוצעת שלך היא בערך ${stats.averageBedtime}`);
+      }
+      // אחוזי העמידה ביעד — רק כשיש באמת על מה לדבר
+      if (stats.totalNights > 1) {
+        parts.push(`עמדת ביעד ב ${numberInWords(stats.onTimeRate)} אחוז מהלילות`);
+      }
+    }
+
+    // היעד שהוגדר במערכת — יופיע תמיד, כי היא צריכה לדעת לפני מה היא נמדדת
+    const target = sleepService.minutesToTime(sleepService.bedtimeToMinutes(user.sleep_target_time));
+    parts.push(`היעד שלך הוא שעה ${target}`);
+
+    return yemotText(res, `id_list_message=t-${parts.join(', ')}${end}`);
+  } catch (err) {
+    console.error('שגיאה בקו השינה — מצב אישי:', err);
+    return yemotText(res, `id_list_message=t-אירעה תקלה, נסי שוב בעוד רגע${end}`);
+  }
+}
+
 // כל המפתחות שהגיעו מבחוץ — אך ורק כדי לתעד בלוג את התצורה של ימות.
 function yemotKeyList(params) {
   return Object.entries(params)
@@ -440,5 +546,9 @@ async function getCallStats(userId) {
 // ימות יכולה לשלוח POST (api_url_post=yes) או GET. שני המסלולים לאותו מטפל.
 router.post('/yemot', handleYemot);
 router.get('/yemot', handleYemot);
+
+// שלוחת "מה המצב שלי" — הקראה בלבד, בלי הקשה ובלי רישום.
+router.post('/yemot/status', handleStatus);
+router.get('/yemot/status', handleStatus);
 
 module.exports = router;
