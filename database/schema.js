@@ -185,6 +185,10 @@ CREATE TABLE IF NOT EXISTS sleep_phone_calls (
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- אבחון: הפרמטרים שימות שלחה בפועל (בלי הסוד). מאפשר לדעת באיזה שם הגיעה
+-- ההקשה כשהקו לא מזהה אותה.
+ALTER TABLE sleep_phone_calls ADD COLUMN IF NOT EXISTS raw_params TEXT;
+
 -- הגדרות פר-כיתה (מערכת שעות, תזכורת בוחן, תורנות חלב וכו').
 -- במקור הערכים האלה היו מקודדים ב-frontend/app.js — כלומר תוכן של כיתה אחת
 -- שהיה מוצג לכיתה שנייה. כאן הוא יושב בתוך הסכימה של הכיתה שלו בלבד.

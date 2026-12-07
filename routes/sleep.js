@@ -159,7 +159,7 @@ async function getCallRecord(callId, phone) {
   return inserted.rows[0];
 }
 
-async function saveCallResponse(callId, userId, sleepDate, response, step) {
+async function saveCallResponse(callId, userId, sleepDate, response, step, rawParams) {
   await pool.query(
     `UPDATE sleep_phone_calls
         SET user_id = COALESCE($2, user_id),
@@ -170,6 +170,19 @@ async function saveCallResponse(callId, userId, sleepDate, response, step) {
       WHERE call_id = $1`,
     [callId, userId, sleepDate, response, step]
   );
+
+  // אבחון: מה בדיוק ימות שלחה בכל בקשה. עוזר לדעת אם ההקשה הגיעה בשדה אחר
+  // מזה שציפינו לו. נשמר בנפרד ובכפוף לקיצור, כדי לא לפגוע בזרימת השיחה.
+  if (rawParams) {
+    try {
+      await pool.query(
+        `UPDATE sleep_phone_calls SET raw_params = $2 WHERE call_id = $1`,
+        [callId, JSON.stringify(rawParams).slice(0, 2000)]
+      );
+    } catch (diagErr) {
+      console.warn('שמירת אבחון בקשת ימות נכשלה:', diagErr.message);
+    }
+  }
 }
 
 // ימות שולחת עם api_url_post=yes את הפרמטרים בגוף הבקשה (form-urlencoded),
@@ -223,6 +236,13 @@ async function handleYemot(req, res) {
     console.warn('בקשת קו שינה ללא ApiCallId');
   }
 
+  // אבחון בלי סודות: מה ימות שלחה בפועל בכל בקשה. מועבר לשמירת השיחה.
+  const diagParams = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (key.toLowerCase() === 'secret') continue;
+    diagParams[key] = String(value).slice(0, 60);
+  }
+
   try {
     const existing = callId ? await getCallRecord(callId, phone) : null;
 
@@ -246,7 +266,7 @@ async function handleYemot(req, res) {
     // אותו כ-ApiDigit, כ-ApiTime או בכל שם אחר. בלי זה, תצורה שבה השדה מוגדר
     // Time הייתה מקבלת "השעה שהוקשה אינה תקינה" על כל הקשה.
     if (digits === '1') {
-      return handleAutoReport(req, res, callId, phone, digits);
+      return handleAutoReport(req, res, callId, phone, digits, diagParams);
     }
     if (!digits) {
       // אין ספרות. זו הקריאה הראשונה: ימות שולחת אותה בכניסה לשלוחה,
@@ -254,14 +274,14 @@ async function handleYemot(req, res) {
       // לפני שהבתה הקישה. רק מבקשים להקיש 1. ההקשה תגיע כ-ApiDigit
       // בבקשה נפרדת (עם ApiCallId אחר), ושם השעה נרשמת.
       const response = buildPromptResponse();
-      if (callId) await saveCallResponse(callId, null, null, response, 'prompt');
+      if (callId) await saveCallResponse(callId, null, null, response, 'prompt', diagParams);
       return yemotText(res, response);
     }
 
     const user = await sleepService.getUserByPhone(phone);
     if (!user) {
       const response = `id_list_message=t-המספר הזה אינו רשום במבצע&go_to_folder=${SLEEP_END_FOLDER}`;
-      if (callId) await saveCallResponse(callId, null, null, response, 'unknown_phone');
+      if (callId) await saveCallResponse(callId, null, null, response, 'unknown_phone', diagParams);
       return yemotText(res, response);
     }
 
@@ -282,7 +302,7 @@ async function handleYemot(req, res) {
       response = `id_list_message=t-נרשם, לילה טוב&go_to_folder=${SLEEP_END_FOLDER}`;
     }
 
-    if (callId) await saveCallResponse(callId, user.id, result.sleepDate || null, response, 'done');
+    if (callId) await saveCallResponse(callId, user.id, result.sleepDate || null, response, 'done', diagParams);
     return yemotText(res, response);
   } catch (err) {
     console.error('שגיאה בקו השינה של ימות:', err);
@@ -300,7 +320,7 @@ async function handleYemot(req, res) {
 // שם הפונקציה הגיוני: התשלום היחיד שהתלמידה משלמת הוא הקשה אחת; השעה עצמה
 // נלקחת מהשיחה. הודות למזהה השיחה (ApiCallId), חזרה נוספת לאותו לילה רק
 // מעדכנת את הרשומה; הדדופליקציה עצמה נעשית ב-markBedtime לפי (user_id, sleep_date).
-async function handleAutoReport(req, res, callId, phone, pressedDigit) {
+async function handleAutoReport(req, res, callId, phone, pressedDigit, diagParams) {
   // הערך שכבר זוהה כהקשה מועבר כפרמטר — אסור לקרוא אותו שוב בשם אחד בלבד
   // (ApiDigit), כי ימות עלולה לשלוח אותו בשם אחר (ApiTime / Api_000). הקריאה
   // השנייה הייתה מחזירה ריק ומחזירה את ההודעה במקום לרשום שינה.
@@ -311,14 +331,14 @@ async function handleAutoReport(req, res, callId, phone, pressedDigit) {
   ).trim();
   if (pressed !== '1') {
     const response = buildPromptResponse();
-    if (callId) await saveCallResponse(callId, null, null, response, 'prompt');
+    if (callId) await saveCallResponse(callId, null, null, response, 'prompt', diagParams);
     return yemotText(res, response);
   }
 
   const user = await sleepService.getUserByPhone(phone);
   if (!user) {
     const response = `id_list_message=t-המספר הזה אינו רשום במבצע&go_to_folder=${SLEEP_END_FOLDER}`;
-    if (callId) await saveCallResponse(callId, null, null, response, 'unknown_phone');
+    if (callId) await saveCallResponse(callId, null, null, response, 'unknown_phone', diagParams);
     return yemotText(res, response);
   }
 
@@ -339,7 +359,7 @@ async function handleAutoReport(req, res, callId, phone, pressedDigit) {
     response = `id_list_message=t-${stats}&go_to_folder=${SLEEP_END_FOLDER}`;
   }
 
-  if (callId) await saveCallResponse(callId, user.id, result.sleepDate || null, response, 'done');
+  if (callId) await saveCallResponse(callId, user.id, result.sleepDate || null, response, 'done', diagParams);
   return yemotText(res, response);
 }
 
