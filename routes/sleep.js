@@ -243,6 +243,45 @@ function numberInWords(n) {
   return rest ? `${hundreds[h]} ו ${numberInWords(rest)}` : hundreds[h];
 }
 
+// מקומות 1–12 במילים זכריות, כדי שיהיה "את במקום הרביעי" ולא "ארבעה".
+const PLACE_WORDS = [
+  '', 'הראשון', 'השני', 'השלישי', 'הרביעי', 'החמישי', 'השישי', 'השביעי',
+  'השמיני', 'התשיעי', 'העשירי', 'האחד עשר', 'השנים עשר',
+];
+
+function placeInWords(place) {
+  const n = Number(place);
+  return PLACE_WORDS[n] || `ה ${numberInWords(n)}`;
+}
+
+// כמה דקות נשארו מהשעה הנוכחית עד ליעד, לפי "לילה לוגי" (00:30 אחרי חצות
+// נחשב מאוחר, לא מוקדם). שלילי = היעד כבר עבר.
+function minutesUntilTarget(targetTime) {
+  const now = sleepService.toLocalParts(new Date());
+  const nowMinutes = sleepService.comparableMinutes(now.hour * 60 + now.minute);
+  const rawTarget = sleepService.bedtimeToMinutes(targetTime);
+  if (rawTarget === null || rawTarget === undefined) return null;
+  const targetMinutes = sleepService.comparableMinutes(rawTarget);
+  return targetMinutes - nowMinutes;
+}
+
+// ניסוח ה"עוד כמה זמן ליעד": עגול, בלי ספרות, ובלי מקף או נקודה.
+function timeLeftSentence(targetTime) {
+  const left = minutesUntilTarget(targetTime);
+  if (left === null) return null;
+  if (left < 0) return 'שעת היעד כבר עברה, נרשמי אם עוד לא נרשמת ותישני טוב';
+  if (left < 1) return 'הגעת בדיוק ליעד, נרשמי ותישני טוב';
+  if (left < 60) {
+    return `נשארו ${numberInWords(left)} דקות עד היעד`;
+  }
+  const hours = Math.floor(left / 60);
+  const rest = left % 60;
+  const hoursText = hours === 1 ? 'שעה אחת' : hours === 2 ? 'שעתיים' : `${numberInWords(hours)} שעות`;
+  if (rest < 5) return `נשארו ${hoursText} עד היעד`;
+  const restText = rest === 1 ? 'דקה אחת' : `${numberInWords(rest)} דקות`;
+  return `נשארו ${hoursText} ו ${restText} עד היעד`;
+}
+
 // ברכה לפי שעה מקומית — "בוקר טוב" / "צהריים טובים" / "ערב טוב".
 function greetingForNow() {
   const { hour } = sleepService.toLocalParts(new Date());
@@ -304,15 +343,162 @@ async function handleStatus(req, res) {
       }
     }
 
-    // היעד שהוגדר במערכת — יופיע תמיד, כי היא צריכה לדעת לפני מה היא נמדדת
+    // היעד שהוגדר במערכת — יופיע תמיד, כי היא צריכה לדעת לפני מה היא נמדדת,
+    // ואחריו כמה זמן נותר עד אליו (אם כבר נרשמה הלילה — אין צורך).
     const target = sleepService.minutesToTime(sleepService.bedtimeToMinutes(user.sleep_target_time));
     parts.push(`היעד שלך הוא שעה ${target}`);
+    const left = timeLeftSentence(user.sleep_target_time);
+    if (left && !stats.tonight?.bedtime) parts.push(left);
 
     return yemotText(res, `id_list_message=t-${parts.join(', ')}${end}`);
   } catch (err) {
     console.error('שגיאה בקו השינה — מצב אישי:', err);
     return yemotText(res, `id_list_message=t-אירעה תקלה, נסי שוב בעוד רגע${end}`);
   }
+}
+
+// משפט הדירוג: "הגעת במקום החמישי מתוך שמונה שהגיעו בזמן", או הסבר למה
+// הרישום לא נכנס. when — "אתמול" / "באותו לילה".
+// מחזיר false כשאין מה לדווח על דירוג (למשל מתקשרת שאינה במבצע).
+function addRankingPart(parts, ranking, when) {
+  if (ranking.counted) {
+    parts.push(`הגעת במקום ${placeInWords(ranking.rank)} מתוך ${numberInWords(ranking.total)} שהגיעו בזמן`);
+    return true;
+  }
+  // reported=false אבל total>0 — לא משתתפת; אין על מה לדווח דירוג.
+  if (!ranking.reported) return false;
+  parts.push(`שעת השינה ${when} לא הייתה בזמן היעד, ולכן לא נכנסה לדירוג`);
+  return true;
+}
+
+// API של "הדירוג שלי" — שלוחה לדירוג הלילה האחרון.
+//
+// גם כאן הקראה בלבד, ובלי שמות של בנות אחרות: רק המקום שלה מתוך
+// מי שהגיעה בזמן. אפשר לבקש לילה מסוים ב-ApiDate (YYYY-MM-DD), אחרת
+// הדירוג הוא של הלילה האחרון שהיה לו דיווח.
+async function handleRanking(req, res) {
+  const params = yemotParams(req);
+
+  if (!isYemotRequest(req)) {
+    console.warn('בקשת דירוג נדחתה — מקור לא מזוהה:', req.headers['user-agent'], clientIp(req));
+    return res.status(403).type('text/plain; charset=utf-8').send('forbidden');
+  }
+  console.log('קו שינה — דירוג:', yemotKeyList(params) || '(בלי פרמטרים)');
+
+  const phone = String(yemotGet(params, 'ApiPhone') || '').replace(/\D/g, '').slice(0, 20);
+  const end = `&go_to_folder=${SLEEP_END_FOLDER}`;
+
+  try {
+    const user = await sleepService.getUserByPhone(phone);
+    if (!user) {
+      return yemotText(res, `id_list_message=t-המספר הזה אינו רשום במבצע${end}`);
+    }
+
+    const night = await sleepService.getPersonalNight(user.id);
+    const parts = [];
+
+    // ברירת מחדל: "אתמול" (הלילה הלוגי של אתמול). אם אתמול לא הספיקה לדווח,
+    // אומרים לה את הלילה האחרון שהיה לו דיווח ולא "לא נרשמת" — הדירוג של
+    // לילה בלי דיווח ריק לגמרי, ואין מה להגיד בה.
+    if (!night.myBedtime) {
+      const stats = await sleepService.getUserStats(user.id, 60);
+      if (!stats.lastNight?.bedtime) {
+        parts.push('עוד אין לך דיווחים בקו, התקשרי הלילה והקישי אחת כדי להתחיל');
+        parts.push(`בסך הכול אתמול דיווחו ${numberInWords(night.reportedCount)} מתוך ${numberInWords(night.participants)}`);
+        return yemotText(res, `id_list_message=t-${parts.join(', ')}${end}`);
+      }
+      const fallback = await sleepService.getPersonalNight(user.id, stats.lastNight.sleep_date);
+      parts.push(`בלילה האחרון שנרשמת, בשעה ${fallback.myBedtime}`);
+      if (!addRankingPart(parts, fallback.ranking, 'באותו לילה')) {
+        parts.push('הלילה הזה עוד לא נכנס לספירה של המבצע');
+      }
+      parts.push(`באותו לילה דיווחו ${numberInWords(fallback.reportedCount)} מתוך ${numberInWords(fallback.participants)}`);
+      return yemotText(res, `id_list_message=t-${parts.join(', ')}${end}`);
+    }
+
+    parts.push(`אתמול נרשמת בשעה ${night.myBedtime}`);
+    if (!addRankingPart(parts, night.ranking, 'אתמול')) {
+      parts.push('הלילה הזה עוד לא נכנס לספירה של המבצע');
+    }
+    parts.push(`בסך הכול אתמול דיווחו ${numberInWords(night.reportedCount)} מתוך ${numberInWords(night.participants)}`);
+
+    return yemotText(res, `id_list_message=t-${parts.join(', ')}${end}`);
+  } catch (err) {
+    console.error('שגיאה בקו השינה — דירוג:', err);
+    return yemotText(res, `id_list_message=t-אירעה תקלה, נסי שוב בעוד רגע${end}`);
+  }
+}
+
+// שלוחת התפריט — שלוחה אחת שמקריאה את האפשרויות ומעבירה לשלוחה המתאימה.
+//
+// רצף השיחות (ימות קוראת לשירות בכל שלב):
+//   1. כניסה לתיקייה — בקשה בלי ספרה. שומרים "התפריט של השיחה הזו נפתח"
+//      לפי מספר הטלפון, ומקריאים את התפריט.
+//   2. הבחירה מגיעה כבקשה חדשה שיש בה ApiDigit, לפעמים בלי ApiCallId.
+//      לכן היעד נקבע מהתפריט שנפתח באותה שיחה (אותו טלפון, עד 5 דקות),
+//      ולא מהספרה כשהיא לבד — אחרת כל בקשה ל-/5/2 הייתה עוברת לנווט.
+//
+//   1 → דיווח שעת שינה, 2 → מה המצב שלי, 3 → הדירוג שלי.
+// השלוחות שייכות לתיקיית הקו (5), ו-5/4 היא השלוחה הזו עצמה.
+const MENU_TARGETS = {
+  '1': process.env.SLEEP_YEMOT_REPORT_FOLDER || '/5/1',
+  '2': process.env.SLEEP_YEMOT_STATUS_FOLDER || '/5/2',
+  '3': process.env.SLEEP_YEMOT_RANKING_FOLDER || '/5/3',
+};
+const MENU_CLAIM_WINDOW = '5 minutes';
+
+async function handleMenu(req, res) {
+  const params = yemotParams(req);
+  console.log('קו שינה — תפריט:', yemotKeyList(params) || '(בלי פרמטרים)');
+
+  const phone = String(yemotGet(params, 'ApiPhone') || '').replace(/\D/g, '').slice(0, 20);
+  const callId = String(yemotGet(params, 'ApiCallId') || '').slice(0, 64);
+  const digit = String(yemotGet(params, 'ApiDigit') || '').trim();
+
+  // באה ספרה — זו הבחירה. ANCORA TO THE LATEST OPEN MENU OF THIS PHONE
+  // (UPDATE ... WHERE step='menu' הוא אטומי, כך שלחיצה כפולה לא תנתב פעמיים).
+  if (digit && phone) {
+    try {
+      const picked = await pool.query(
+        `UPDATE sleep_phone_calls SET step = $2, updated_at = CURRENT_TIMESTAMP
+          WHERE call_id = (
+            SELECT call_id FROM sleep_phone_calls
+             WHERE step = 'menu' AND phone = $1
+               AND updated_at > NOW() - $3::interval
+             ORDER BY updated_at DESC LIMIT 1)
+          RETURNING call_id`,
+        [phone, `picked_${digit}`, MENU_CLAIM_WINDOW]
+      );
+      if (picked.rows.length) {
+        if (MENU_TARGETS[digit]) return yemotText(res, `go_to_folder=${MENU_TARGETS[digit]}`);
+        // ספרה שאינה בתפריט — אין לאן לנתב, ואין ערך להקראה חוזרת
+        return yemotText(res, '');
+      }
+    } catch (err) {
+      console.warn('רישום בחירת תפריט נכשל:', err.message);
+    }
+    // אין תפריט פתוח (למשל ניסיון לחזור אחרי הבחירות) — נסגר בשקט
+    return yemotText(res, '');
+  }
+
+  // לא באה ספרה — פתיחת התפריט. רושמים את השיחה כדי שהבחירה תזוהה.
+  if (phone) {
+    try {
+      const id = callId || `menu:${phone}:${Date.now()}`;
+      await pool.query(
+        `INSERT INTO sleep_phone_calls (call_id, phone, step)
+         VALUES ($1, $2, 'menu')
+         ON CONFLICT (call_id) DO UPDATE
+           SET step = 'menu', updated_at = CURRENT_TIMESTAMP`,
+        [id, phone]
+      );
+    } catch (err) {
+      console.warn('פתיחת תפריט נכשלה:', err.message);
+    }
+  }
+
+  const prompt = 'ברוכה הבאה למבצע השינה. כדי לרשום את שעת השינה הקישי אחת, למצב שלך הקישי שתיים, לדירוג של אתמול הקישי שלוש';
+  return yemotText(res, `id_list_message=t-${prompt}`);
 }
 
 // כל המפתחות שהגיעו מבחוץ — אך ורק כדי לתעד בלוג את התצורה של ימות.
@@ -550,5 +736,9 @@ router.get('/yemot', handleYemot);
 // שלוחת "מה המצב שלי" — הקראה בלבד, בלי הקשה ובלי רישום.
 router.post('/yemot/status', handleStatus);
 router.get('/yemot/status', handleStatus);
+router.post('/yemot/ranking', handleRanking);
+router.get('/yemot/ranking', handleRanking);
+router.post('/yemot/menu', handleMenu);
+router.get('/yemot/menu', handleMenu);
 
 module.exports = router;

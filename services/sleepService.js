@@ -232,6 +232,7 @@ async function getUserStats(userId, days = 30) {
        FROM sleep_logs
       WHERE user_id = $1
         AND sleep_date >= CURRENT_DATE - $2::int
+        AND bedtime IS NOT NULL
       ORDER BY sleep_date ASC`,
     [userId, days]
   );
@@ -298,7 +299,9 @@ async function getOverview(sleepDate = null) {
     sleepDate: date,
     earliest: reported[0] ? { name: reported[0].full_name, bedtime: reported[0].bedtime } : null,
     reportedCount: reported.length,
-    participants: result.rows.length,
+    // המשתתפות הן המבצע, אבל מונה המשתתפות לא יורד ממספר המדווחות —
+    // כדי ש"דיווחו 3 מתוך 11" לא יהפוך ל"דיווחו 3 מתוך 2".
+    participants: Math.max(result.rows.length, reported.length),
     onTimeCount: reported.filter((r) => r.status === 'on_time').length,
     participantsList: result.rows,
   };
@@ -337,12 +340,43 @@ function personalRanking(rows, userId) {
 }
 
 // כל מה שכותרת הלילה מציגה למשתמשת אחת: הדיווח שלה, המקום שלה והמספרים הכלליים.
+// שליפת הדיווח של מתקשרת שאינה ברשימת המבצע (למשל בעלת הרשאה או מישהי
+// שיצאה מהמבצע) — כדי שהקו יגיד לה את מה שכן ידוע, ולא "אין דיווח" סתם.
+async function getLoggedNight(userId, date) {
+  const result = await pool.query(
+    `SELECT to_char(bedtime, 'HH24:MI') AS bedtime, status, source
+       FROM sleep_logs
+      WHERE user_id = $1 AND sleep_date = $2
+      LIMIT 1`,
+    [userId, date]
+  );
+  return result.rows[0] || null;
+}
+
+// האם המשתמשת נספרת במבצע — רק הן נכנסות למונה המשתתפות ולדירוג.
+async function isParticipant(userId, participantsList) {
+  if (participantsList.some((r) => Number(r.id) === Number(userId))) return true;
+  const result = await pool.query(
+    `SELECT 1 FROM users
+      WHERE id = $1 AND is_student = TRUE AND COALESCE(sleep_opt_in, TRUE) = TRUE
+      LIMIT 1`,
+    [userId]
+  );
+  return result.rows.length > 0;
+}
+
 async function getPersonalNight(userId, sleepDate = null) {
   const date = sleepDate || yesterdaySleepDate();
   const overview = await getOverview(date);
 
-  const mine = overview.participantsList.find((r) => Number(r.id) === Number(userId)) || null;
-  const ranking = personalRanking(overview.participantsList, userId);
+  let mine = overview.participantsList.find((r) => Number(r.id) === Number(userId)) || null;
+  // הדיווח שלה נספר לבדיקה גם אם היא לא נכללת בין המשתתפות,
+  // כדי שלא יישבר הנוסח "בלילה האחרון שנרשמת, בשעה ...".
+  if (!mine) mine = await getLoggedNight(userId, date);
+  // הדירוג נחשב רק בין המשתתפות, ובשביל לא-משתתפת — בכלל לא.
+  const ranking = (await isParticipant(userId, overview.participantsList))
+    ? personalRanking(overview.participantsList, userId)
+    : { reported: Boolean(mine?.bedtime), counted: false, rank: null, total: 0, aheadOfMe: 0 };
 
   return {
     sleepDate: date,
