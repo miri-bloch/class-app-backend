@@ -253,11 +253,30 @@ async function handleYemot(req, res) {
 
     // הספרות מגיעות בשם שהוגדר בשדה הראשון של api_000. בפועל ימות משתמשת
     // בשם הזה כמו שהוא — לפעמים `Digit` (⇒ ApiDigit) ולפעמים `Time` (⇒ ApiTime).
-    // לכן בודקים את כל השמות האפשריים ולא מסתמכים על אחד.
+    //
+    // אבל בקריאה אמיתית מהשלוחה (לוג 2026-12-07) ימות שלחה:
+    //   ApiExtension=1  ApiTime=1796652654
+    // כלומר `ApiTime` אינו ההקשה אלא חותם זמן Unix (שניות מאז 1970), ואילו
+    // `ApiExtension` הוא מספר השלוחה. בשלוחת דיווח אוטומטי יש הקשה אחת בלבד
+    // והיא יכולה להיות רק "1", ולכן הגעה לשלוחה הזו = הבת הקישה 1.
+    //
+    // לכן: קודם פוסלים חותם זמן גס (10 ספרות ומעלה) מכל שם, ואם אין שעה
+    // אמיתית אבל יש ApiExtension — זו הקשה בשלוחה הזו, והיא 1.
     let rawDigits;
-    for (const name of ['ApiDigit', 'ApiTime', 'Api_000', 'api_000', 'Api000', 'ApiExtension']) {
+    for (const name of ['ApiDigit', 'ApiTime', 'Api_000', 'api_000', 'Api000']) {
       const value = yemotGet(params, name);
-      if (value !== undefined && value !== null && String(value).trim() !== '') { rawDigits = value; break; }
+      if (value === undefined || value === null) continue;
+      const text = String(value).trim();
+      if (!text) continue;
+      // חותם זמן Unix: עשר ספרות ומעלה (בפועל ~1.7 מיליארד). הוא לא שעה.
+      if (/^\d{10,}$/.test(text)) continue;
+      rawDigits = text;
+      break;
+    }
+    // אין שעה אמיתית, אבל ימות דיווחה שנכנסנו לשלוחה (השלוחה שהוגדרה כאן)
+    const extension = yemotGet(params, 'ApiExtension');
+    if (rawDigits === undefined && extension !== undefined && extension !== null && String(extension).trim() !== '') {
+      rawDigits = '1';
     }
     const digits = rawDigits !== undefined && rawDigits !== null ? String(rawDigits).trim() : '';
 
