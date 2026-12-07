@@ -253,6 +253,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_id
   ON users (google_id) WHERE google_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone_number
   ON users (phone_number) WHERE phone_number IS NOT NULL;
+-- זיהוי המתקשרת בקו השינה: התאמה לפי 9 הספרות האחרונות, בלי תלות
+-- בקידומת 0/972 ובמקפים. הביטוי זהה לשאילתה ב-getUserByPhone.
+CREATE INDEX IF NOT EXISTS idx_users_phone_tail
+  ON users (RIGHT(regexp_replace(phone_number, '\\D', '', 'g'), 9))
+  WHERE phone_number IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_oauth_states_created ON oauth_states(created_at);
 CREATE INDEX IF NOT EXISTS idx_shared_events_date ON shared_events(event_date);

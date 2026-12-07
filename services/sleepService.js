@@ -15,6 +15,26 @@ const ROLLOVER_HOUR = Number(process.env.SLEEP_ROLLOVER_HOUR || 4);
 const EARLIEST_MINUTES = 16 * 60; // 16:00 — לפני זה כמעט בוודאי טעות
 const LATEST_MINUTES = ROLLOVER_HOUR * 60; // עד 04:00 נחשב ללילה הקודם
 
+// ---------- חימום המסד ----------
+
+// אחת לכמה דקות שולחים שאילתה קטנה, כדי שהחיבור למסד יישאר פתוח.
+// בלי זה, בקשה ראשונה אחרי דקה של שקט משלמת חיבור מחדש מלא (SSL, אימות,
+// מיקום שרת) — כ־1.5 שניות, ומורגש מיד בהקראה בטלפון. שאילתה חמה: כמה עשרות
+// מילישניות. הבקשות עצמן לא משתנות — רק החיבור מחכה להן חם.
+const WARM_INTERVAL_MS = 4 * 60 * 1000;
+
+function startPoolWarmup(intervalMs = WARM_INTERVAL_MS) {
+  const warm = () =>
+    pool.query('SELECT 1').catch((err) => {
+      console.warn('חימום המסד נכשל:', err.message);
+    });
+  // חימום מיידי — השרת עולה ומנצל את הדקות הראשונות לפתוח חיבור לוהט
+  warm();
+  const timer = setInterval(warm, intervalMs);
+  timer.unref(); // לא מונע יציאה מהתהליך (למשל בסקריפטים חד־פעמיים)
+  return timer;
+}
+
 // ---------- עזרי זמן ----------
 
 // מחזיר את חלקי התאריך והשעה הנוכחיים לפי שעון ישראל,
@@ -170,11 +190,13 @@ async function getUserByPhone(phone) {
   const normalized = String(phone).replace(/[^\d]/g, '');
   const tail = normalized.slice(-9); // התאמה לפי 9 הספרות האחרונות (מתעלמת מקידומת 0/972)
   if (tail.length < 9) return null;
+  // ההשוואה עוברת לספרות האחרונות בלי `%` בהתחלה, כדי שתשרת אינדקס
+  // (RIGHT(…,9)) ולא סריקה של כל המשתמשות — הלוגיקה זהה לקודם.
   const result = await pool.query(
     `SELECT id, full_name, phone_number, sleep_opt_in,
             to_char(sleep_target_time, 'HH24:MI') AS sleep_target_time
        FROM users
-      WHERE regexp_replace(phone_number, '\\D', '', 'g') LIKE '%' || $1
+      WHERE RIGHT(regexp_replace(phone_number, '\\D', '', 'g'), 9) = $1
       LIMIT 1`,
     [tail]
   );
@@ -434,4 +456,5 @@ module.exports = {
   yesterdaySleepDate,
   computeStreak,
   getWeeklyClassSummary,
+  startPoolWarmup,
 };

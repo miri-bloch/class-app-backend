@@ -4,6 +4,7 @@ const cors = require('cors');
 const pool = require('./db');
 const path = require('path');
 const initScheduler = require('./services/scheduler');
+const { startPoolWarmup } = require('./services/sleepService');
 const { bootstrapSchema } = require('./database/schema');
 dotenv.config();
 
@@ -106,6 +107,9 @@ const PORT = process.env.PORT || 3000;
     client.release();
   }
 })();
+
+// שומר על חיבור חם למסד, כדי שהקו הטלפוני לא ימתין לחיבור מחדש בין שיחות.
+startPoolWarmup();
 
 app.listen(PORT, () => {
   console.log(`Server is running on port ${PORT}`);
