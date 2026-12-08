@@ -991,6 +991,51 @@ body.light-theme .assignment-old { background: #F1F3FB; }
   box-shadow: 0 0 14px var(--lime-35);
 }
 
+/* ---------- קלף סטטיסטיקה של מטלה ----------
+   app.js בונה כאן .stats-card בתוך #stats-list.stats-grid. הכלל הגנרי
+   .stats-grid > * (בהמשך הגיליון) נותן לו את הכרטיס, והכללים כאן מסדרים את
+   הפנים שלו: מקצוע משמאל, אחוז מימין, וכותרת המטלה מתחת. */
+.stats-card {
+  display: flex;
+  flex-direction: column;
+  gap: .45rem;
+  border-inline-start: 3px solid var(--violet);
+  box-shadow: var(--shadow), inset 3px 0 0 -1px var(--violet-35);
+}
+.stats-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .6rem;
+}
+.stats-card-subject {
+  color: var(--violet);
+  font-family: var(--f-mono);
+  font-size: .72rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+.stats-card-badge {
+  flex-shrink: 0;
+  padding: .1rem .6rem;
+  border-radius: var(--r-pill);
+  background: linear-gradient(135deg, var(--cyan), var(--violet));
+  color: #fff;
+  font-family: var(--f-mono);
+  font-size: .8rem;
+  font-weight: 800;
+}
+.stats-card-title {
+  color: var(--text);
+  font-family: var(--f-head);
+  font-size: .95rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.stats-card .assignment-stats-bar { margin-top: .2rem; }
+html[data-theme="light"] .stats-card-badge,
+body.light-theme .stats-card-badge { color: #fff; }
+
 /* שורת סימון "בוצע" בתחתית הכרטיס */
 .assignment-complete {
   display: flex;

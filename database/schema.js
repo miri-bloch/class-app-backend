@@ -189,6 +189,29 @@ CREATE TABLE IF NOT EXISTS sleep_phone_calls (
 -- ההקשה כשהקו לא מזהה אותה.
 ALTER TABLE sleep_phone_calls ADD COLUMN IF NOT EXISTS raw_params TEXT;
 
+-- צינתוק תזכורת ללכת לישון: המשתתפת מפעילה באתר ובוחרת שעה, וימות מתקשרת
+-- אליה בשעה הזו. השעה נשמרת כאן ולא ב-users.notification_time של המייל,
+-- כדי ששני הסוגים לא יידרסו זה את זה.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS sleep_reminder_enabled BOOLEAN DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS sleep_reminder_time TIME;
+
+-- יומן צינתוקים — ייחודיות לפי תאריך ושעה מונעת צינתוק כפול אם המתזמן
+-- ירוץ פעמיים באותו חלון (למשל אחרי הפעלה מחדש של השרת).
+-- status: pending (נרשם לפני החיוג), sent, failed. מי שנשאר pending
+-- (השרת נפל באמצע) לא נשלח שוב אוטומטית — עדיף פספוס מאשר צינתוק כפול.
+CREATE TABLE IF NOT EXISTS sleep_reminder_log (
+  id SERIAL PRIMARY KEY,
+  user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  reminder_date DATE NOT NULL,
+  reminder_time TIME NOT NULL,
+  status VARCHAR(10) NOT NULL DEFAULT 'pending',
+  detail VARCHAR(300),
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (user_id, reminder_date, reminder_time),
+  CONSTRAINT sleep_reminder_log_status_check CHECK (status IN ('pending','sent','failed'))
+);
+
 -- הגדרות פר-כיתה (מערכת שעות, תזכורת בוחן, תורנות חלב וכו').
 -- במקור הערכים האלה היו מקודדים ב-frontend/app.js — כלומר תוכן של כיתה אחת
 -- שהיה מוצג לכיתה שנייה. כאן הוא יושב בתוך הסכימה של הכיתה שלו בלבד.

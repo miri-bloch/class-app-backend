@@ -468,6 +468,123 @@ async function getWeeklyClassSummary(days = 7) {
   };
 }
 
+// ---------- צינתוק תזכורת ----------
+
+// מי שמבקשת צינתוק צריכה להיות במבצע: אחרת היא מקבלת שיחה בשביל משהו
+// שהיא לא לוקחת בו חלק, או — אם אין לה טלפון — לא מקבלת אותה בכלל.
+function isSleepReminderCandidate(row) {
+  return Boolean(
+    row &&
+    row.is_student &&
+    row.sleep_opt_in !== false &&
+    row.sleep_reminder_enabled &&
+    row.phone_number
+  );
+}
+
+// עדכון הגדרות הצינתוק של המשתמשת עצמה. שעה ריקה מכובה = כיבוי.
+// מחזיר null אם המשתמשת אינה רשומה, או {enabled, time, error} כשקלט לא תקין.
+async function setSleepReminder(userId, { enabled, time }) {
+  const user = await pool.query(
+    `SELECT id, phone_number, is_student, sleep_opt_in FROM users WHERE id = $1`,
+    [userId]
+  );
+  const row = user.rows[0];
+  if (!row) return null;
+
+  if (!enabled) {
+    await pool.query(
+      `UPDATE users SET sleep_reminder_enabled = FALSE WHERE id = $1`,
+      [userId]
+    );
+    return { enabled: false, time: null };
+  }
+
+  const minutes = bedtimeToMinutes(time);
+  if (minutes === null) return { error: 'שעת התזכורת אינה תקינה' };
+  if (!isSleepReminderCandidate({ ...row, sleep_reminder_enabled: true })) {
+    return { error: 'צינתוק תזכורת זמין רק למשתתפות המבצע שיש להן מספר טלפון שמור' };
+  }
+
+  const saved = await pool.query(
+    `UPDATE users
+        SET sleep_reminder_enabled = TRUE, sleep_reminder_time = $2::time
+      WHERE id = $1
+      RETURNING to_char(sleep_reminder_time, 'HH24:MI') AS time`,
+    [userId, minutesToTime(minutes)]
+  );
+  return { enabled: true, time: saved.rows[0].time };
+}
+
+// מי שאמורה לקבל צינתוק בשעה שנפלה כעת בחלון (מהשעה עד lookback דקות אחורה).
+// החלון ולא השוואה מדויקת: המתזמן רץ כל דקה, אבל הרצה אחת שנתקעה (שגיאה,
+// פריסה מחדש) לא אמורה להפיל את הצינתוק של כל הלילה. היומן מונע כפילות.
+async function getDueSleepReminders(lookbackMinutes = 5) {
+  const now = toLocalParts(new Date());
+  const nowMinutes = now.hour * 60 + now.minute;
+  const result = await pool.query(
+    `SELECT u.id, u.full_name, u.phone_number,
+            to_char(u.sleep_reminder_time, 'HH24:MI') AS reminder_time,
+            EXTRACT(HOUR FROM u.sleep_reminder_time)::int * 60
+              + EXTRACT(MINUTE FROM u.sleep_reminder_time)::int AS reminder_minutes
+       FROM users u
+      WHERE u.is_student = TRUE
+        AND COALESCE(u.sleep_opt_in, TRUE) = TRUE
+        AND u.sleep_reminder_enabled = TRUE
+        AND u.sleep_reminder_time IS NOT NULL
+        AND u.phone_number IS NOT NULL`,
+    []
+  );
+  // ההשוואה בשעון ישראל נעשית כאן, ולא ב-SQL, כדי לא להסתמך על אזור הזמן
+  // של החיבור למסד (Neon מחזיר UTC) — בדיוק כמו שאר חישובי הזמן בשירות.
+  return result.rows.filter((row) => {
+    const diff = nowMinutes - Number(row.reminder_minutes);
+    return diff >= 0 && diff < lookbackMinutes;
+  });
+}
+
+// תאריך היום בשעון ישראל, בפורמט YYYY-MM-DD (בלי תלות באזור הזמן של המסד).
+function todayLocalDate() {
+  const now = toLocalParts(new Date());
+  return `${now.year}-${String(now.month).padStart(2, '0')}-${String(now.day).padStart(2, '0')}`;
+}
+
+// "תפיסת" הצינתוק של היום והשעה: רושמים pending לפני החיוג, כדי שריצה
+// מקבילה (או הפעלה מחדש של השרת) לא תשלח את אותו צינתוק פעמיים.
+// מחזיר false אם כבר נרשם משהו לאותו יום ושעה.
+async function logSleepReminder(userId, reminderTime) {
+  const result = await pool.query(
+    `INSERT INTO sleep_reminder_log (user_id, reminder_date, reminder_time, status)
+     VALUES ($1, $2::date, $3::time, 'pending')
+     ON CONFLICT (user_id, reminder_date, reminder_time) DO NOTHING
+     RETURNING id`,
+    [userId, todayLocalDate(), reminderTime]
+  );
+  return result.rows.length > 0;
+}
+
+// עדכון תוצאת הצינתוק ש"נתפס" ב-logSleepReminder.
+async function updateSleepReminder(userId, reminderTime, status, detail = null) {
+  await pool.query(
+    `UPDATE sleep_reminder_log
+        SET status = $4, detail = $5, updated_at = CURRENT_TIMESTAMP
+      WHERE user_id = $1 AND reminder_date = $2::date AND reminder_time = $3::time
+        AND status = 'pending'`,
+    [userId, todayLocalDate(), reminderTime, status, detail ? String(detail).slice(0, 300) : null]
+  );
+}
+
+// הגדרות הצינתוק של המשתמשת — לתצוגה באתר.
+async function getSleepReminder(userId) {
+  const result = await pool.query(
+    `SELECT COALESCE(sleep_reminder_enabled, FALSE) AS enabled,
+            to_char(sleep_reminder_time, 'HH24:MI') AS time
+       FROM users WHERE id = $1`,
+    [userId]
+  );
+  return result.rows[0] || { enabled: false, time: null };
+}
+
 // ---------- קו טלפון ----------
 
 module.exports = {
@@ -491,4 +608,9 @@ module.exports = {
   computeStreak,
   getWeeklyClassSummary,
   startPoolWarmup,
+  setSleepReminder,
+  getSleepReminder,
+  getDueSleepReminders,
+  logSleepReminder,
+  updateSleepReminder,
 };

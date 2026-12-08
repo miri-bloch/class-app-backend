@@ -3,6 +3,7 @@ const pool = require('../db');
 const { sendHomeworkDigest, sendSleepWeeklyEmail } = require('./emailService');
 const sleepService = require('./sleepService');
 const { runCleanup, summarize } = require('./cleanupService');
+const yemotOutbound = require('./yemotOutbound');
 
 // מתזמן הניקוי: 03:20 בכל יום — שעה שבה אין פעילות באתר. לא 00:00,
 // כדי לא להתנגש עם מחיקת המטלות היומית. הזמן יכול להיות בכל סדר: הניקוי
@@ -12,6 +13,12 @@ const CLEANUP_TICK = '20 3 * * *';
 // קצב בדיקת המיילים. קבוע כדי שיהיה ברור שהחלון בשאילתה (15 דקות)
 // חייב להתאים לקצב הזה — אחרת או שנפספס שעות, או שנשלח פעמיים.
 const EMAIL_TICK = '*/15 * * * *';
+
+// צינתוקי השינה נבדקים כל דקה — כאן דיוק הדקה כן חשוב (בחרה 22:00,
+// והצינתוק אמור לצלצל ב-22:00 ולא ב-22:14).
+const SLEEP_REMINDER_TICK = '* * * * *';
+// חלון אחורה לבדיקת צינתוקים. גדול מהקצב, כדי שהרצה שנתקעה עדיין תשלים.
+const SLEEP_REMINDER_LOOKBACK = 5;
 
 function initScheduler() {
   cron.schedule('5 0 * * *', async () => {
@@ -105,6 +112,29 @@ function initScheduler() {
   //
   // אין מייל יומי: הדיווח היחיד הוא בקו הטלפון והמקום האישי מוצג באתר בלבד.
   // המייל היחיד הוא סיכום שבועי כיתתי ביום שישי — בלי שמות של בנות.
+
+  // צינתוק תזכורת: כל דקה בודקים מי ביקשה צינתוק בשעה הזו (חלון של 5 דקות
+  // אחורה, כדי שהרצה שנתקעה לא תפיל את כל הלילה), ומחייגים. היומן
+  // (sleep_reminder_log) מבטיח צינתוק אחד ליום ולשעה גם בהרצה כפולה.
+  cron.schedule(SLEEP_REMINDER_TICK, async () => {
+    // בלי ימות יוצא מוגדר אין מה לשלוח — אלא אם במכוון רוצים את מצב הייבוש.
+    if (!yemotOutbound.isEnabled()) return;
+    try {
+      const due = await sleepService.getDueSleepReminders(SLEEP_REMINDER_LOOKBACK);
+      for (const user of due) {
+        // רושמים "ממתין" לפני החיוג, כדי שהרצה כפולה לא תשלח פעמיים.
+        const claimed = await sleepService.logSleepReminder(user.id, user.reminder_time, 'pending');
+        if (!claimed) continue;
+        const result = await yemotOutbound.sendReminderCall(user.phone_number);
+        if (!result.ok) {
+          console.error(`צינתוק שינה ל-${user.full_name} (${user.reminder_time}) נכשל:`, result.detail);
+        }
+        await sleepService.updateSleepReminder(user.id, user.reminder_time, result.ok ? 'sent' : 'failed', result.detail);
+      }
+    } catch (err) {
+      console.error('שגיאה במתזמן צינתוקי השינה:', err.message);
+    }
+  }, { timezone: 'Asia/Jerusalem' });
 
   // 07:00 ביום שישי — סיכום שבועי אחד לכל משתתפת, עם אותם מספרים לכולן
   cron.schedule('0 7 * * 5', async () => {

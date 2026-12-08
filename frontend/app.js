@@ -654,6 +654,17 @@ window.loadSleep = async function loadSleep() {
 
     const { settings, stats, night } = await meRes.json();
 
+    // הגדרות הצינתוק נטענות בנפרד: אם הן נכשלות (למשל השרת עוד לא פרוס),
+    // שאר מסך השינה ממשיך לעבוד כרגיל.
+    let reminder = { enabled: false, time: null };
+    let canRemind = false;
+    try {
+      const remRes = await authFetch(`${API_URL}/sleep/me/reminder`);
+      if (remRes.ok) ({ reminder, canEnable: canRemind } = await remRes.json());
+    } catch (err) {
+      console.warn('לא נטענו הגדרות הצינתוק:', err.message);
+    }
+
     const lastNight = stats.lastNight;
     const improvement = Number(stats.improvementMinutes);
     const improvementHtml = Number.isFinite(improvement) && improvement > 0
@@ -714,6 +725,8 @@ window.loadSleep = async function loadSleep() {
         <p class="sleep-note">יש להזין את המספר שממנו תתבצע השיחה — הקו מזהה אותך לפי המחייג.</p>
       </section>
 
+      ${sleepRenderReminderCard(reminder, canRemind)}
+
       <section class="card sleep-history">
         <h3 class="card-title">14 הלילות האחרונים</h3>
         ${sleepRenderHistory(stats.history || [])}
@@ -727,11 +740,84 @@ window.loadSleep = async function loadSleep() {
         sleepSavePhone();
       });
     }
+
+    const reminderForm = document.getElementById('sleep-reminder-form');
+    if (reminderForm) {
+      const toggle = document.getElementById('sleep-reminder-enabled');
+      const timeField = document.getElementById('sleep-reminder-time');
+      if (toggle && timeField) {
+        toggle.addEventListener('change', () => {
+          timeField.disabled = !toggle.checked;
+        });
+      }
+      reminderForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        sleepSaveReminder();
+      });
+    }
   } catch (err) {
     console.error('שגיאה בטעינת שינה:', err);
     root.innerHTML = '<p class="empty-state">לא הצלחנו לטעון את נתוני השינה.</p>';
   }
 };
+
+// כרטיס הצינתוק: המשתתפת בוחרת אם לקבל תזכורת טלפונית ללכת לישון, ובאיזו שעה.
+// אם השירות עדיין לא הופעל בשרת (canRemind=false) — הכפתור מושבת ומוסבר למה.
+function sleepRenderReminderCard(reminder, canRemind) {
+  const r = reminder || {};
+  const enabled = r.enabled === true;
+  const time = r.time || '';
+
+  if (!canRemind) {
+    return `
+      <section class="card sleep-reminder-card">
+        <h3 class="card-title">תזכורת טלפונית ללכת לישון</h3>
+        <p class="sleep-note">התזכורת עדיין אינה זמינה. בינתיים אפשר להמשיך לדווח על השינה בקו כרגיל.</p>
+      </section>`;
+  }
+
+  return `
+    <section class="card sleep-reminder-card">
+      <h3 class="card-title">תזכורת טלפונית ללכת לישון</h3>
+      <p class="sleep-note">אם תרצי, הקו יצלצל אלייך בשעה שתבחרי ותזכיר לך ללכת לישון. אפשר לכבות בכל רגע.</p>
+      <form id="sleep-reminder-form" class="form-well form-row">
+        <label class="sleep-reminder-toggle">
+          <input type="checkbox" id="sleep-reminder-enabled" ${enabled ? 'checked' : ''}>
+          <span>אני רוצה לקבל תזכורת טלפונית</span>
+        </label>
+        <label class="field-label" for="sleep-reminder-time">שעת התזכורת</label>
+        <input type="time" id="sleep-reminder-time" value="${escapeHtml(time)}"
+               ${enabled ? '' : 'disabled'}>
+        <button type="submit" class="neon-btn">שמירת התזכורת</button>
+      </form>
+    </section>`;
+}
+
+async function sleepSaveReminder() {
+  const enabledInput = document.getElementById('sleep-reminder-enabled');
+  const timeInput = document.getElementById('sleep-reminder-time');
+  const enabled = Boolean(enabledInput && enabledInput.checked);
+  const time = timeInput ? timeInput.value.trim() : '';
+
+  if (enabled && !time) {
+    showToast('יש לבחור שעה לתזכורת', true);
+    return;
+  }
+
+  try {
+    const response = await authFetch(`${API_URL}/sleep/me/reminder`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled, time }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'שגיאה בשמירת התזכורת');
+    showToast(data.message || 'ההגדרה נשמרה');
+    await window.loadSleep();
+  } catch (err) {
+    showToast(err.message || 'לא הצלחנו לשמור את התזכורת', true);
+  }
+}
 
 async function sleepSavePhone() {
   const input = document.getElementById('sleep-phone');

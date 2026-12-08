@@ -13,6 +13,7 @@ const express = require('express');
 const router = express.Router();
 const { auth } = require('../middleware/auth');
 const sleepService = require('../services/sleepService');
+const yemotOutbound = require('../services/yemotOutbound');
 const pool = require('../data/db');
 
 const clientIp = (req) => req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip || 'unknown';
@@ -98,6 +99,44 @@ router.patch('/me/settings', auth, async (req, res) => {
     if (err.code === '23505') return res.status(409).json({ error: 'מספר הטלפון כבר משויך למשתמשת אחרת' });
     console.error('שגיאה בעדכון הגדרות שינה:', err);
     res.status(500).json({ error: 'שגיאה בשמירת ההגדרות' });
+  }
+});
+
+// ---------- צינתוק תזכורת ללכת לישון ----------
+//
+// המשתתפת מפעילה באתר ובוחרת שעה (למשל 22:30), וימות מתקשרת אליה בשעה הזו.
+// זה נפרד מ-sleep_target_time ("שעת היעד" שמזיזה את סף הדיווח בזמן)
+// ומ-notification_time (שעת מייל המטלות): שלושה שעות, שלוש הגדרות.
+
+router.get('/me/reminder', auth, async (req, res) => {
+  try {
+    const reminder = await sleepService.getSleepReminder(req.user.id);
+    res.json({ reminder, canEnable: yemotOutbound.isEnabled() });
+  } catch (err) {
+    console.error('שגיאה בטעינת הגדרות הצינתוק:', err);
+    res.status(500).json({ error: 'שגיאה בטעינת הגדרות הצינתוק' });
+  }
+});
+
+// גוף הבקשה: { enabled: true, time: "22:30" } להפעלה, או { enabled: false } לכיבוי.
+// כיבוי עובד תמיד, גם כשהצינתוקים כבויים בשרת — כדי שמי שרוצה להפסיק
+// לא תיתקע "מאופשרת" בגלל הגדרת סביבה.
+router.put('/me/reminder', auth, async (req, res) => {
+  const { enabled, time } = req.body || {};
+  const isOn = enabled === true || enabled === 'true';
+
+  if (isOn && !yemotOutbound.isEnabled()) {
+    return res.status(503).json({ error: 'צינתוק התזכורת עדיין אינו זמין' });
+  }
+
+  try {
+    const result = await sleepService.setSleepReminder(req.user.id, { enabled: isOn, time });
+    if (!result) return res.status(404).json({ error: 'המשתמשת לא נמצאה' });
+    if (result.error) return res.status(400).json({ error: result.error });
+    res.json({ message: isOn ? 'התזכורת הופעלה' : 'התזכורת כובתה', reminder: result });
+  } catch (err) {
+    console.error('שגיאה בעדכון הגדרות הצינתוק:', err);
+    res.status(500).json({ error: 'שגיאה בשמירת הגדרות הצינתוק' });
   }
 });
 
