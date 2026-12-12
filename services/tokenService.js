@@ -15,16 +15,23 @@ function fromBase64Url(str) {
   return Buffer.from(str.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
 }
 
-// חותם ומחזיר טוקן המכיל את זיהוי המשתמשת, שם ותאריך תפוגה.
-function signToken(user) {
+// חותם ומחזיר טוקן המכיל את זיהוי המשתמשת, שם, כיתה ותאריך תפוגה.
+//
+// tenant — רשומת הכיתה (מ-services/tenantRegistry.js) או null. כשיש כיתה,
+// ה-slug שלה נכנס ל-claim cls, ומאותו רגע השרת יודע לאיזו סכימה הבקשה
+// שייכת בלי לשאול את הלקוח. כשאין (זרימת גוגל לפני בחירת כיתה) —
+// הטוקן נחתם בלי cls, ו-verifyToken מחזיר cls: null.
+function signToken(user, tenant = null) {
   const header = toBase64Url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-  const payload = toBase64Url(JSON.stringify({
+  const body = {
     sub: user.id,
     name: user.full_name,
     usr: user.email,
     iat: Date.now(),
     exp: Date.now() + TTL_MS
-  }));
+  };
+  if (tenant && tenant.slug) body.cls = tenant.slug;
+  const payload = toBase64Url(JSON.stringify(body));
   const signature = crypto.createHmac('sha256', SECRET).update(`${header}.${payload}`).digest('base64url');
   return `${header}.${payload}.${signature}`;
 }
@@ -47,7 +54,9 @@ function verifyToken(token) {
     return {
       id: data.sub,
       full_name: data.name || null,
-      email: data.usr || null
+      email: data.usr || null,
+      // טוקנים שהונפקו לפני פיצול הכיתות — אין בהם cls, וזה תקין.
+      cls: typeof data.cls === 'string' ? data.cls : null
     };
   } catch (err) {
     return null;

@@ -1,11 +1,15 @@
 const express = require('express');
 const router = express.Router();
+// המאגר הכללי משמש כאן רק לקריאה/כתיבה בסכימה מפורשת (כניסה, גוגל,
+// שחזור סיסמה) — כלומר כשהיא עלולה להיות שונה מזו של הבקשה.
+// כל השאר עובר על req.db (ר' middleware/tenant.js).
 const pool = require('../db');
 const { sendPasswordResetEmail, sendBrandedEmail } = require('../services/emailService');
 const { signToken } = require('../services/tokenService');
 const { hashPassword, comparePassword } = require('../services/passwordService');
 const { optionalAuth } = require('../middleware/auth');
 const googleAuth = require('../services/googleAuthService');
+const tenantRegistry = require('../services/tenantRegistry');
 
 // ניהול משתמשות מחוברות בזמן אמת (Heartbeat)
 const activeUsers = new Map();
@@ -16,8 +20,11 @@ router.post('/heartbeat', optionalAuth, async (req, res) => {
   const userId = req.user?.id ?? req.body.userId;
   if (userId) {
     activeUsers.set(userId, Date.now());
-    // עדכון "החיבור/פעילות האחרונה" במסד (גם למי ששומרת סשן בלי להתחבר מחדש)
-    pool.query('UPDATE users SET last_seen = CURRENT_TIMESTAMP WHERE id = $1', [userId]).catch(() => {});
+    // עדכון "החיבור/פעילות האחרונה" במסד (גם למי ששומרת סשן בלי להתחבר מחדש).
+    // על req.db — הסכימה של הכיתה שלה (ר' middleware/tenant.js).
+    if (req.db) {
+      req.db.query('UPDATE users SET last_seen = CURRENT_TIMESTAMP WHERE id = $1', [userId]).catch(() => {});
+    }
   }
   const now = Date.now();
   for (const [id, time] of activeUsers.entries()) {
@@ -30,7 +37,7 @@ router.get('/notification-settings/:userId', optionalAuth, async (req, res) => {
   try {
     // זהות סמכותית מהטוקן אם קיים, אחרת (לגאסי) מהנתיב
     const targetId = req.user?.id ?? req.params.userId;
-    const result = await pool.query(
+    const result = await req.db.query(
       'SELECT email_notifications, notification_time FROM users WHERE id = $1',
       [targetId]
     );
@@ -68,7 +75,7 @@ router.patch('/notification-settings/:userId', optionalAuth, async (req, res) =>
     // זהות סמכותית מהטוקן אם קיים, אחרת (לגאסי) מהנתיב
     const targetId = req.user?.id ?? req.params.userId;
     values.push(targetId);
-    const result = await pool.query(
+    const result = await req.db.query(
       `UPDATE users SET ${updates.join(', ')}
        WHERE id = $${values.length}
        RETURNING email_notifications, notification_time`,
@@ -83,6 +90,36 @@ router.patch('/notification-settings/:userId', optionalAuth, async (req, res) =>
 });
 
 // הרשמה למערכת
+// ================= בחירת כיתה (לפני התחברות) =================
+
+// רשימת הכיתות שמוצגות במסך הכניסה. slug ותצוגה בלבד —
+// בלי תיקיית דרייב ובלי שם שולח, שאינם עניינה של בנות הכיתה.
+router.get('/public-classes', (req, res) => {
+  if (!tenantRegistry.isLoaded()) {
+    return res.status(503).json({ error: 'רשימת הכיתות עוד לא נטענה — נסי שוב בעוד רגע' });
+  }
+  res.json({ classes: tenantRegistry.publicList() });
+});
+
+// ה-slug שהגיע מהלקוח (classSlug בגוף/בשאילתא, או הכותרת X-Class-Slug).
+// מחזיר רשומת כיתה או null. הערך עצמו הוא רק מפתח לחיפוש ברישום —
+// אין כאן שום שימוש בו כטקסט SQL.
+function requestedTenant(req) {
+  const raw = req.body?.classSlug ?? req.query?.classSlug ?? req.get('x-class-slug');
+  if (!tenantRegistry.isValidSlug(raw)) return null;
+  return tenantRegistry.bySlug(raw);
+}
+
+function classSlugMissing(res) {
+  res.status(400).json({ error: 'נא לבחור כיתה לפני ההמשך' });
+}
+
+// מסלולי הכניסה הם היחידים שעובדים לפני שיש טוקן עם כיתה, ולכן הכיתה
+// נבחרת כאן במפורש — או לפי בחירת המשתמשת, או כברירת מחדל לכיתה הוותיקה.
+function resolveLoginTenant(req) {
+  return requestedTenant(req) || tenantRegistry.getLegacyDefault();
+}
+
 router.post('/register', async (req, res) => {
   const { full_name, password } = req.body;
   // כתובות מייל נשמרות ומשוותות באותיות קטנות — התחברות אינה רגישה לאותיות
@@ -90,8 +127,16 @@ router.post('/register', async (req, res) => {
   if (!email) {
     return res.status(400).json({ error: 'נא למלא כתובת מייל' });
   }
+  const tenant = resolveLoginTenant(req);
+  if (!tenant) return classSlugMissing(res);
+
   try {
-    const existing = await pool.query('SELECT id FROM users WHERE LOWER(email) = $1', [email]);
+    // ההרשמה כותבת לכיתה שנבחרה במסך הכניסה, וזו בדיוק הכיתה שעליה
+    // החיבור של הבקשה מוגדר (resolveLoginTenant) — ולכן req.db מספיק כאן.
+    const existing = await req.db.query(
+      'SELECT id FROM users WHERE LOWER(email) = $1',
+      [email]
+    );
     if (existing.rows.length > 0) {
       return res.status(400).json({ error: 'כתובת המייל כבר קיימת במערכת' });
     }
@@ -99,40 +144,76 @@ router.post('/register', async (req, res) => {
     // גיבוב הסיסמה לפני שמירה — לעולם לא נאחסן סיסמה בשפה ברורה
     const hashedPassword = await hashPassword(password);
 
-    const newUser = await pool.query(
-      'INSERT INTO users (full_name, email, password_hash) VALUES ($1, $2, $3) RETURNING id, full_name, email',
+    const newUser = await req.db.query(
+      `INSERT INTO users (full_name, email, password_hash)
+       VALUES ($1, $2, $3) RETURNING id, full_name, email`,
       [full_name, email, hashedPassword]
     );
 
     const savedUser = newUser.rows[0];
-    const token = signToken(savedUser);
-    res.status(201).json({ message: 'ההרשמה בוצעה בהצלחה', token, user: savedUser });
+    const token = signToken(savedUser, tenant);
+    res.status(201).json({
+      message: 'ההרשמה בוצעה בהצלחה',
+      token,
+      user: { ...savedUser, cls: tenant.slug }
+    });
   } catch (err) {
     console.error('שגיאה בהרשמה:', err);
     res.status(500).json({ error: 'שגיאת שרת בהרשמה' });
   }
 });
 
-// התחברות למערכת
+// התחברות למערכת.
+// המייל מחפש בכל הכיתות (זו הזהות היחידה שחוצה כיתות), והסיסמה נבדקת
+// מול כל מקום שבו המייל נמצא. בחירת הכיתה במסך הכניסה היא לא "חיפוש",
+// אלא מיון: אם המייל קיים בכיתה שבחרה — נכנסים לשם; אחרת נכנסים
+// למקום היחיד שבו המייל אכן נמצא. כך גם בחירה שגויה לא נועלת אף אחת החוצה,
+// והסיסמה אותו דבר. מייל שקיים ביותר מכיתה אחת ללא סיסמה זהה — לא מנחשים.
 router.post('/login', async (req, res) => {
   const { password } = req.body;
   const email = String(req.body.email || '').trim().toLowerCase();
   try {
-    const result = await pool.query('SELECT * FROM users WHERE LOWER(email) = $1', [email]);
-    if (result.rows.length === 0) {
+    const candidates = await tenantRegistry.findClassesByEmail(email);
+    if (candidates.length === 0) {
       return res.status(400).json({ error: 'שם משתמש או סיסמה שגויים' });
     }
 
-    const user = result.rows[0];
-    const ok = await comparePassword(password, user.password_hash);
-    if (!ok) {
-      return res.status(400).json({ error: 'שם משתמש או סיסמה שגויים' });
+    const preferred = requestedTenant(req);
+    const ordered = preferred
+      ? [...candidates.filter((c) => c.tenant.slug === preferred.slug),
+         ...candidates.filter((c) => c.tenant.slug !== preferred.slug)]
+      : candidates;
+
+    const matches = [];
+    for (const candidate of ordered) {
+      if (await comparePassword(password, candidate.user.password_hash)) {
+        matches.push(candidate);
+      }
     }
 
-    const safeUser = { id: user.id, full_name: user.full_name, email: user.email };
-    const token = signToken(safeUser);
-    // רישום החיבור האחרון
-    await pool.query('UPDATE users SET last_seen = CURRENT_TIMESTAMP WHERE id = $1', [user.id]);
+    if (matches.length === 0) {
+      return res.status(400).json({ error: 'שם משתמש או סיסמה שגויים' });
+    }
+    if (matches.length > 1) {
+      return res.status(409).json({
+        error: 'החשבון הזה קיים ביותר מכיתה אחת — יש לפנות למנהלת המערכת'
+      });
+    }
+
+    const { tenant, user } = matches[0];
+    const safeUser = { id: user.id, full_name: user.full_name, email: user.email, cls: tenant.slug };
+    const token = signToken(safeUser, tenant);
+    // רישום החיבור האחרון. הכניסה עצמה תמיד עוברת דרך סכימת הכיתה שלה —
+    // גם אם היא שונה מהכיתה שנבחרה במסך הכניסה (ההסבר למעלה). לכן השם
+    // נכתב במלואו, ולא נסמך על search_path של הבקשה. הוא נלקח מהרישום
+    // המאומת בלבד, והבדיקה הזו היא רשת ביטחון נוספת.
+    if (!tenantRegistry.isValidSlug(tenant.schemaName)) {
+      throw new Error('סכימת כיתה לא תקינה');
+    }
+    await pool.query(
+      `UPDATE ${tenant.schemaName}.users SET last_seen = CURRENT_TIMESTAMP WHERE id = $1`,
+      [user.id]
+    );
     res.json({ message: 'התחברת בהצלחה', token, user: safeUser });
   } catch (err) {
     console.error('שגיאה בהתחברות:', err);
@@ -140,10 +221,11 @@ router.post('/login', async (req, res) => {
   }
 });
 
-// שליפת כל המשתמשות עבור פאנל הניהול
+// שליפת כל המשתמשות עבור פאנל הניהול. הפאנל מציג את הכיתה של המשתמשת
+// המחוברת בלבד — החיבור של הבקשה מוגדר עליה, ולכן אין סימון סכימה כאן.
 router.get('/users', async (req, res) => {
   try {
-    const result = await pool.query('SELECT id, full_name, email, last_seen, is_student FROM users ORDER BY id ASC');
+    const result = await req.db.query('SELECT id, full_name, email, last_seen, is_student FROM users ORDER BY id ASC');
     res.json(result.rows);
   } catch (err) {
     console.error('שגיאה בשליפת משתמשות:', err);
@@ -155,7 +237,8 @@ router.get('/users', async (req, res) => {
 router.delete('/users/:id', async (req, res) => {
   const { id } = req.params;
   try {
-    await pool.query('DELETE FROM users WHERE id = $1', [id]);
+    // גם המחיקה בכיתה של הבקשה בלבד — id הוא פר-סכימה, ולא "כל מי שיש לה id כזה".
+    await req.db.query('DELETE FROM users WHERE id = $1', [id]);
     res.json({ message: 'המשתמשת הוסרה בהצלחה' });
   } catch (err) {
     console.error('שגיאה במחיקת משתמשת:', err);
@@ -167,19 +250,29 @@ router.delete('/users/:id', async (req, res) => {
 router.post('/forgot-password', async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase();
   try {
-    const result = await pool.query('SELECT * FROM users WHERE LOWER(email) = $1', [email]);
-    if (result.rows.length === 0) {
+    const candidates = await tenantRegistry.findClassesByEmail(email);
+    if (candidates.length === 0) {
       return res.status(404).json({ error: 'כתובת המייל אינה קיימת במערכת' });
     }
 
-    const user = result.rows[0];
-    
+    // הכיתה שנבחרה במסך הכניסה משמשת רק למיון; אחרת הראשונה בסדר ה-id.
+    // קוד האיפוס נכתב לכל מקום שבו המייל נמצא — אותו מייל, אותה משתמשת.
+    const preferred = requestedTenant(req);
+    const target = (preferred && candidates.find((c) => c.tenant.slug === preferred.slug)) || candidates[0];
+    const user = target.user;
+
     // יצירת קוד איפוס חדש בן 4 ספרות. הקוד נשלח במייל, ורק הגיבוב שלו נשמר במסד.
     const resetCode = String(Math.floor(1000 + Math.random() * 9000));
     const hashedCode = await hashPassword(resetCode);
 
     // עדכון הסיסמה בגיבוב החדש — כך גם משתמשות חדשות וגם ישנות יקבלו קוד שימושי
-    await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hashedCode, user.id]);
+    // (כל מקום שבו המייל נמצא, סכימה מפורשת — כי היא יכולה להיות שונה מזו של הבקשה)
+    for (const candidate of candidates) {
+      await pool.query(
+        `UPDATE ${candidate.tenant.schemaName}.users SET password_hash = $1 WHERE id = $2`,
+        [hashedCode, candidate.user.id]
+      );
+    }
 
     // שליחת הקוד (4 ספרות) במייל האיפוס החדש
     await sendPasswordResetEmail(user.email, user.full_name, resetCode);
@@ -204,7 +297,11 @@ router.get('/google', async (req, res) => {
     return res.status(503).send('התחברות עם גוגל אינה מוגדרת בשרת');
   }
   try {
-    const authRequest = await googleAuth.createAuthRequest();
+    // הכיתה נכנסת לתוך ה-state, כי זו הדרך היחידה להעביר אותה
+    // דרך גוגל ובחזרה. בחירה חסרה — לא מניחשים: שולחים לבחור.
+    const tenant = requestedTenant(req);
+    if (!tenant) return classSlugMissing(res);
+    const authRequest = await googleAuth.createAuthRequest({ classSlug: tenant.slug });
     res.redirect(googleAuth.buildAuthUrl(req, authRequest));
   } catch (err) {
     console.error('שגיאה בפתיחת התחברות גוגל:', err);
@@ -227,38 +324,60 @@ router.get('/google/callback', async (req, res) => {
       return frontendError('תשובה לא תקינה מגוגל');
     }
 
-    const codeVerifier = await googleAuth.consumeState(state);
-    if (!codeVerifier) {
+    const stateInfo = await googleAuth.consumeState(state);
+    if (!stateInfo || !stateInfo.codeVerifier) {
       return frontendError('פג תוקף ניסיון ההתחברות — נסי שוב');
     }
+    // הכיתה שנבחרה לפני היציאה לגוגל. ה-state חתום על ידי גוגל, חד-פעמי
+    // ופג אחרי 10 דקות — אבל גם אם היה מזויף, הוא רק מפתח לרישום הכיתות.
+    const chosenTenant = stateInfo.classSlug ? tenantRegistry.bySlug(stateInfo.classSlug) : null;
+    if (!chosenTenant) {
+      return frontendError('הכיתה שנבחרה אינה זמינה — יש לבחור כיתה ולנסות שוב');
+    }
 
-    const googleUser = await googleAuth.exchangeCodeForUser(req, code, codeVerifier);
+    const googleUser = await googleAuth.exchangeCodeForUser(req, code, stateInfo.codeVerifier);
+    const googleEmail = String(googleUser.email || '').trim().toLowerCase();
+    if (!googleEmail) {
+      throw new Error('גוגל לא החזירה כתובת מייל');
+    }
 
-    // גוגל מחזירה "sub" — מזהה חשבון קבוע, גם אם המייל משתנה
+    // מייל קיים בכיתה אחרת — נכנסים לשם ולא יוצרים כפילות. הכיתה שנבחרה
+    // היא הראשונה לבדיקה; הפירוט זהה לזה של ההתחברות עם סיסמה.
+    const others = (await tenantRegistry.findClassesByEmail(googleEmail))
+      .filter((c) => c.tenant.slug !== chosenTenant.slug);
+    let tenant = chosenTenant;
+    if (others.length > 1) {
+      return frontendError('החשבון הזה קיים ביותר מכיתה אחת — יש לפנות למנהלת המערכת');
+    }
+    if (others.length === 1) tenant = others[0].tenant;
+
+    // גוגל מחזירה "sub" — מזהה חשבון קבוע, גם אם המייל משתנה.
+    // הכיתה כאן עלולה להיות שונה מזו שנבחרה לפני היציאה לגוגל, ולכן
+    // הסכימה נכתבת במלואה (ואינה נסמכת על search_path של הבקשה).
     let result = await pool.query(
-      `UPDATE users
+      `UPDATE ${tenant.schemaName}.users
           SET last_seen = CURRENT_TIMESTAMP
         WHERE LOWER(email) = $1
         RETURNING id, full_name, email`,
-      [googleUser.email]
+      [googleEmail]
     );
 
     // משתמשת חדשה — נוצרת עם סיסמה ריקה: ניתן להתחבר רק דרך גוגל
     // (comparePassword של ערך ריק לעולם לא יתאים לסיסמה אמיתית)
     if (result.rows.length === 0) {
       const inserted = await pool.query(
-        `INSERT INTO users (full_name, email, password_hash, google_id, is_student)
+        `INSERT INTO ${tenant.schemaName}.users (full_name, email, password_hash, google_id, is_student)
          VALUES ($1, $2, '', $3, FALSE)
          ON CONFLICT (email) DO NOTHING
          RETURNING id, full_name, email`,
-        [googleUser.full_name || googleUser.email.split('@')[0], googleUser.email, googleUser.sub]
+        [googleUser.full_name || googleEmail.split('@')[0], googleEmail, googleUser.sub]
       );
       // אם מישהי נרשמה בדרך הרגילה בין השורות — משתמשים ברשומה שלה
       result = inserted.rows.length > 0
         ? inserted
         : await pool.query(
-            'SELECT id, full_name, email FROM users WHERE LOWER(email) = $1',
-            [googleUser.email]
+            `SELECT id, full_name, email FROM ${tenant.schemaName}.users WHERE LOWER(email) = $1`,
+            [googleEmail]
           );
     }
 
@@ -266,8 +385,8 @@ router.get('/google/callback', async (req, res) => {
       throw new Error('לא הצלחנו ליצור את החשבון');
     }
 
-    const savedUser = result.rows[0];
-    const token = signToken(savedUser);
+    const savedUser = { ...result.rows[0], cls: tenant.slug };
+    const token = signToken(savedUser, tenant);
 
     // הטוקן מועבר ל-frontend בפרמטר של הכתובת, שם הוא נשמר ב-localStorage
     // ואז מוסר מהכתובת. אין כאן סוד נוסף מלבד הטוקן עצמו.
@@ -281,6 +400,16 @@ router.get('/google/callback', async (req, res) => {
     frontendError('התחברות עם גוגל נכשלה — נסי שוב');
   }
 });
+
+// בריחת תווים של HTML — לתוכן שנכנס לגוף המייל.
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 // שליחת מייל מעוצב לכתובת אחת מאזור המנהלת
 router.post('/admin/send-email', async (req, res) => {
@@ -304,9 +433,11 @@ router.post('/admin/send-email', async (req, res) => {
   }
 
   try {
+    // הנושא והתוכן הם טקסט שהמנהלת הקלידה, ולכן מוצגים כמו שהוא ולא כ-HTML.
+    // בריחה של < > & מבטיחה שהתוכן יוצג כטקסט, ולא יפרש כתגיות.
     const contentHtml = `
-      <div style="font-size: 20px; font-weight: bold; color: #22d3ee; margin-bottom: 15px;">${subject}</div>
-      <div style="font-size: 15px; color: #d1d5db; line-height: 1.7; white-space: pre-line;">${content}</div>
+      <div style="font-size: 20px; font-weight: bold; color: #22d3ee; margin-bottom: 15px;">${escapeHtml(subject)}</div>
+      <div style="font-size: 15px; color: #d1d5db; line-height: 1.7; white-space: pre-line;">${escapeHtml(content)}</div>
     `;
 
     await sendBrandedEmail(recipients, subject, 'PERSONAL MESSAGE', contentHtml);

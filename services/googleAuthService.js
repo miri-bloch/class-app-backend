@@ -40,20 +40,31 @@ function toBase64Url(buffer) {
   return Buffer.from(buffer).toString('base64url');
 }
 
-// מחזיר אובייקט עם כל מה שצריך כדי להתחיל את הזרימה
-async function createAuthRequest() {
-  const state = toBase64Url(crypto.randomBytes(32));
+// מזהה כיתה שהגיע מהלקוח (classSlug). כל ערך אחר — null.
+// ה-slug עצמו לא נכתב ל-SQL: הוא משרת רק לשם שורה בטבלת המצבים,
+// והאימות בפועל נעשה מול רישום הכיתות כשקוראים אותו חזרה.
+function normalizeClassSlug(classSlug) {
+  return typeof classSlug === 'string' && /^class_[0-9]{1,6}$/.test(classSlug) ? classSlug : null;
+}
+
+// מחזיר אובייקט עם כל מה שצריך כדי להתחיל את הזרימה.
+// הכיתה נשמרת *בתוך* ה-state ולא בפרמטר נפרד, כי גוגל מחזירה רק
+// state ו-code — כל דבר אחר היה הולך לאיבוד בדרך.
+async function createAuthRequest({ db = pool, classSlug = null } = {}) {
+  const random = crypto.randomBytes(24).toString('base64url');
+  const cls = normalizeClassSlug(classSlug);
+  const state = cls ? `${cls}.${random}` : random;
   const codeVerifier = toBase64Url(crypto.randomBytes(48));
   const codeChallenge = toBase64Url(crypto.createHash('sha256').update(codeVerifier).digest());
 
-  await pool.query(
+  await db.query(
     `INSERT INTO oauth_states (state, code_verifier)
      VALUES ($1, $2)
      ON CONFLICT (state) DO NOTHING`,
     [state, codeVerifier]
   );
   // ניקוי states שפגו (אין טעם לשמור אותם)
-  pool.query(
+  db.query(
     "DELETE FROM oauth_states WHERE created_at < NOW() - INTERVAL '10 minutes'"
   ).catch(() => {});
 
@@ -75,7 +86,10 @@ function buildAuthUrl(req, { state, codeChallenge }) {
   return `${AUTH_ENDPOINT}?${params.toString()}`;
 }
 
-// שולף ומוחק את ה-state — חד-פעמי, כדי שלא ניתן יהיה להשתמש בו פעמיים
+// שולף ומוחק את ה-state — חד-פעמי, כדי שלא ניתן יהיה להשתמש בו פעמיים.
+// מחזיר { codeVerifier, classSlug } ומחזיר null אם ה-state חסר/פג/כבר נוצל.
+// ה-state עצמו מגיע מגוגל, ולכן שולפים אותו בדיוק כמו שהוא — הכניסה
+// והיציאה זהות, והחזרה היא תמיד 0 או שורה אחת.
 async function consumeState(state) {
   if (!state) return null;
   const result = await pool.query(
@@ -84,7 +98,13 @@ async function consumeState(state) {
       RETURNING code_verifier`,
     [state]
   );
-  return result.rows[0]?.code_verifier || null;
+  const row = result.rows[0];
+  if (!row) return null;
+  const prefix = String(state).split('.')[0];
+  return {
+    codeVerifier: row.code_verifier,
+    classSlug: normalizeClassSlug(prefix)
+  };
 }
 
 // מחליף code בטוקן גישה ושולף את פרטי החשבון המאומתים
