@@ -1463,6 +1463,25 @@ body.light-theme .assignment-personal-note-save { color: #0E7490; }
   font-size: 1rem;
 }
 
+/* כרטיס תזכורת טלפונית ("צינתוק") */
+.sleep-reminder-card .form-row { margin-block: .7rem; }
+.sleep-reminder-toggle {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  font-size: .92rem;
+  color: var(--text);
+  cursor: pointer;
+}
+.sleep-reminder-toggle input[type="checkbox"] { inline-size: 1.15rem; block-size: 1.15rem; accent-color: var(--lime); }
+.sleep-reminder-card input[type="time"] {
+  flex: 0 1 140px;
+  direction: ltr;
+  font-family: var(--f-mono);
+  font-size: 1rem;
+}
+.sleep-reminder-card input[type="time"]:disabled { opacity: .5; }
+
 /* גרף עמודות ל-14 לילות */
 .sleep-bars {
   display: flex;
@@ -1500,6 +1519,20 @@ body.light-theme .assignment-personal-note-save { color: #0E7490; }
 /* כרטיס הקו */
 .sleep-phone-steps { margin: .5rem 0 0; padding-inline-start: 1.2rem; color: var(--text-2); font-size: .88rem; }
 .sleep-phone-steps li { margin-block: .25rem; }
+/* מספר הקו — מוצג כמספר טלפון לחיץ. dir=ltr כדי שהספרות והווי לא ייתהפכו. */
+.sleep-line-number {
+  display: inline-block;
+  margin-inline-start: .3rem;
+  color: var(--neon-cyan, #22d3ee);
+  font-weight: 700;
+  letter-spacing: .03em;
+  text-decoration: none;
+  border-bottom: 1px dashed currentColor;
+}
+.sleep-line-number:hover,
+.sleep-line-number:focus-visible { color: var(--neon-purple, #a855f7); }
+/* ההקשה שהקו מבקש ("1") מודגשת — כדי שלא תיקרא כרשות */
+.sleep-phone-steps strong { color: var(--text-1, var(--text-main)); font-weight: 700; }
 
 /* ============================ לוח שנה ============================ */
 .week-nav { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }

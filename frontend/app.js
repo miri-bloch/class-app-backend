@@ -829,10 +829,13 @@ window.loadSleep = async function loadSleep() {
       <section class="card sleep-phone-card">
         <h3 class="card-title">הדיווח מתבצע בקו הטלפון</h3>
         <ol class="sleep-phone-steps">
-          <li>מתקשרים למספר הקו של הכיתה.</li>
-          <li>מקישים את שעת השינה בארבע ספרות — למשל 2130 עבור 21:30.</li>
-          <li>מאשרים ומסיימים את השיחה. הדיווח עולה לאתר אוטומטית.</li>
+          <li>מתקשרים למספר הקו של הכיתה:
+            <a class="sleep-line-number" href="tel:+972772221375" dir="ltr">077-222-1375</a>
+          </li>
+          <li>הקו מבקש להקיש 1 — מקישים 1 ומסיימים. השעה נלקחת מהשעה של השיחה עצמה; אין צורך להקיש אותה.</li>
+          <li>הדיווח עולה לאתר אוטומטית, והקו אומר לה לילה טוב.</li>
         </ol>
+        <p class="sleep-note">דיווח לפני שהגיע זמן השינה? יירשם הזמן שבו התקשרת — לכן עדיף להתקשר בסמוך לשעת השינה שלך.</p>
         <p class="sleep-note">
           ${settings.phone_number
             ? `המספר המשויך לחשבון שלך: <strong>${escapeHtml(settings.phone_number)}</strong>`
@@ -2977,6 +2980,9 @@ async function loadWeeklyCalendar() {
     const dayPersonalEvents = personalEvents.filter(e => e.date === dateString);
     const dayAssignments = assignments.filter(a => {
       if (!a.due_date) return false;
+      // מטלה שהוסרה/הוסתרה אצלה לא נשארת בלוח — כמו ברשימת המטלות,
+      // כדי שלא "תחזור" דרך הלוח השבועי.
+      if (assignmentUiState(a).gone) return false;
       return String(a.due_date).slice(0, 10) === dateString;
     });
 
