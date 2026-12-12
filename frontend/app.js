@@ -4,10 +4,107 @@ let currentUserId = null;
 let currentUserName = null;
 let currentToken = localStorage.getItem('class_app_token') || null;
 
-// שליחת בקשות עם הטוקן בכותרת Authorization כדי שהשרת יזהה מי באמת מחוברת
+// ===== בחירת כיתה במסך הכניסה =====
+// הכיתה נשמרת ב-localStorage כדי שמסך הכניסה יזכור את הבחירה של המשתמשת
+// בין ביקור לביקור. זו *לא* הרשאה — השרת מחליט לאיזו כיתה הבקשה שייכת
+// לפי הטוקן בחתימה, והכיתה כאן רק מסייעת למסך הכניסה לפני שיש טוקן.
+const SELECTED_CLASS_KEY = 'class_app_selected_class';
+let selectedClassSlug = localStorage.getItem(SELECTED_CLASS_KEY) || null;
+// הרשימה שהגיעה מהשרת — slug ושם לתצוגה. הרשימה עצמה מגיעה מהמסד.
+let availableClasses = [];
+
+// ה-slug שהמשתמשת בחרה במסך הכניסה, או null. הצורות מגיעות מהשרת בלבד.
+function getSelectedClassSlug() {
+  return selectedClassSlug;
+}
+
+function setSelectedClassSlug(slug) {
+  selectedClassSlug = slug || null;
+  if (selectedClassSlug) localStorage.setItem(SELECTED_CLASS_KEY, selectedClassSlug);
+  else localStorage.removeItem(SELECTED_CLASS_KEY);
+}
+
+function showClassChoiceMessage(message) {
+  const target = document.getElementById('login-message') || document.getElementById('register-message');
+  if (!target) {
+    showToast(message, true);
+    return;
+  }
+  target.textContent = message;
+  target.style.color = '#f43f5e';
+}
+
+// ממלא את בורר הכיתה. קיים רק כשבמסד יש יותר מכיתה אחת — במצב של כיתה
+// אחת אין מה לבחור, וטופס הכניסה נשאר בדיוק כפי שהוא היה.
+async function initClassSelector() {
+  const groups = Array.from(document.querySelectorAll('[data-class-select-group]'));
+  if (groups.length === 0) return;
+  let data;
+  try {
+    const res = await fetch(`${API_URL}/auth/public-classes`);
+    data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'שגיאה');
+  } catch (e) {
+    groups.forEach((group) => { group.style.display = 'none'; });
+    return;
+  }
+
+  availableClasses = Array.isArray(data.classes) ? data.classes : [];
+  if (availableClasses.length < 2) {
+    groups.forEach((group) => { group.style.display = 'none'; });
+    return;
+  }
+
+  // בחירה קודמת שנשמרה — אם הכיתה עדיין קיימת, משאירים אותה מסומנת
+  const known = availableClasses.some((c) => c.slug === selectedClassSlug);
+  if (!known) setSelectedClassSlug(null);
+  // בחירה שנשמרה מוצגת מיד בכל בוררי הכיתה — גם בטופס ההרשמה
+  // שנפתח אחר כך, בלי לחכות לשינוי בטופס הכניסה.
+  if (selectedClassSlug) {
+    document.querySelectorAll('[data-class-select-group] select').forEach((select) => {
+      if (!select.value || !availableClasses.some((c) => c.slug === select.value)) {
+        select.value = selectedClassSlug;
+      }
+    });
+  }
+
+  groups.forEach((group) => {
+    const select = group.querySelector('select');
+    if (!select) return;
+    select.innerHTML = '<option value="" disabled>בחרי כיתה...</option>'
+      + availableClasses
+        .map((c) => `<option value="${c.slug}">${c.display_name}</option>`)
+        .join('');
+    select.value = selectedClassSlug || '';
+    select.addEventListener('change', () => {
+      const slug = select.value;
+      setSelectedClassSlug(slug);
+      // שני הטפסים מציגים את אותה בחירה — שינוי באחד משקף את השני
+      document.querySelectorAll('[data-class-select-group] select').forEach((other) => {
+        if (other !== select) other.value = slug;
+      });
+    });
+    group.style.display = 'block';
+  });
+}
+
+// האם לבחור כיתה לפני שממשיכים. מחזיר true אם אפשר להמשיך.
+// התנאי הוא "יש מה לבחור" (יותר מכיתה אחת מהשרת) — לא בחירה קודמת,
+// כדי ששינוי שם של כיתה או הוספת כיתה לא ייחסמו על שמירה ישנה בדפדפן.
+function requireClassSelection() {
+  if (availableClasses.length < 2) return true;
+  if (selectedClassSlug && availableClasses.some((c) => c.slug === selectedClassSlug)) return true;
+  showClassChoiceMessage('נא לבחור כיתה');
+  return false;
+}
+
+// שליחת בקשות עם הטוקן בכותרת Authorization כדי שהשרת יזהה מי באמת מחוברת.
+// כשעוד אין טוקן (מסך הכניסה), הכיתה שנבחרה נשלחת בכותרת X-Class-Slug
+// כדי שהשרת ידע לאיזו כיתה לרשום ולאן להפנות את הכניסה.
 async function authFetch(url, options = {}) {
   const headers = new Headers(options.headers || {});
   if (currentToken) headers.set('Authorization', `Bearer ${currentToken}`);
+  else if (selectedClassSlug) headers.set('X-Class-Slug', selectedClassSlug);
   return fetch(url, { ...options, headers });
 }
 
@@ -68,8 +165,26 @@ async function initGoogleLoginButton() {
   }
 }
 
+// ההתחברות עם גוגל היא ניווט מלא (יציאה מהאתר וחזרה), ולכן הכיתה
+// חייבת להיות בכתובת. הכפתור הוא קישור — מעדכנים את href לפני כל לחיצה
+// לפי הבחירה הנוכחית. בחירה חסרה — לא מנווטים בכלל.
+function initGoogleClassLink() {
+  const link = document.querySelector('#google-login-box a[href^="/api/auth/google"]');
+  if (!link) return;
+  link.addEventListener('click', (e) => {
+    if (availableClasses.length < 2) return;
+    if (!requireClassSelection()) {
+      e.preventDefault();
+      return;
+    }
+    link.href = `/api/auth/google?classSlug=${encodeURIComponent(selectedClassSlug)}`;
+  });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   initGoogleLoginButton();
+  initClassSelector();
+  initGoogleClassLink();
   if (handleGoogleAuthReturn()) return;
 
   const savedUser = localStorage.getItem('class_app_user');
@@ -92,6 +207,9 @@ document.addEventListener('DOMContentLoaded', () => {
 function saveSession(user, token) {
   currentUserId = user.id;
   currentUserName = user.full_name;
+  // הכיתה שהשרת קבע — לא הבחירה שנשמרה בדפדפן. הן אמורות להיות זהות,
+  // אבל רק השרת יודע בוודאות, והוא זה שהחתים את הטוקן.
+  if (user.cls) setSelectedClassSlug(user.cls);
   localStorage.setItem('class_app_user', JSON.stringify(user));
   localStorage.setItem('class_app_time', Date.now().toString());
   // שמירת הטוקן כדי שפעולות מאובטחות (שליחת קבצים למייל, ניהול תור החלב) יצליחו.
@@ -265,6 +383,8 @@ document.getElementById('register-form').addEventListener('submit', async (e) =>
   const password = document.getElementById('reg-password').value;
   const msg = document.getElementById('register-message');
 
+  if (!requireClassSelection()) return;
+
   try {
     const res = await authFetch(`${API_URL}/auth/register`, {
       method: 'POST',
@@ -291,6 +411,8 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
   const email = document.getElementById('email').value.trim().toLowerCase();
   const password = document.getElementById('password').value;
   const msg = document.getElementById('login-message');
+
+  if (!requireClassSelection()) return;
 
   try {
     const res = await authFetch(`${API_URL}/auth/login`, {
@@ -1744,23 +1866,164 @@ function assignmentUiState(a) {
   return { completed, hidden, dismissed, vanished, deletedEverywhere, gone };
 }
 
+// המצב המוצג כרגע בטבלת המטלות:
+//   • המקצוע הנבחר במסנן (ריק = כל המקצועות)
+//   • האם מוצגות גם המטלות שהוסתרו — נשמר בזיכרון הדפדפן, לא בשרת.
+//     ההסתרה עצמה נשמרת בשרת (private_notes); כאן נשמר רק מה *מוצג*.
+const ASSIGNMENTS_SHOW_HIDDEN_KEY = 'class_assignments_show_hidden';
+
+function readShowHiddenFlag() {
+  try { return sessionStorage.getItem(ASSIGNMENTS_SHOW_HIDDEN_KEY) === '1'; }
+  catch (e) { return false; }
+}
+
+function writeShowHiddenFlag(value) {
+  try { sessionStorage.setItem(ASSIGNMENTS_SHOW_HIDDEN_KEY, value ? '1' : '0'); }
+  catch (e) { /* מצב פרטי — פשוט לא נשמר */ }
+}
+
+// בחירת המיון של רשימת המטלות — נשמרת בזיכרון הדפדפן, כמו מצב ההסתרה.
+// המיון מתבצע בצד הלקוח על הרשימה שכבר נטענה (השרת מחזיר תמיד לפי תאריך),
+// ולכן אין צורך לבקש מהשרת בכל שינוי מיון.
+const ASSIGNMENTS_SORT_KEY = 'class_assignments_sort';
+const ASSIGNMENTS_SORT_MODES = new Set([
+  'date_asc', 'date_desc',
+  'subject_asc', 'subject_desc',
+  'title_asc', 'title_desc',
+  'incomplete_first', 'completed_first',
+  'newest_first',
+]);
+const ASSIGNMENTS_DEFAULT_SORT = 'date_asc';
+
+function readAssignmentsSort() {
+  try {
+    const value = sessionStorage.getItem(ASSIGNMENTS_SORT_KEY);
+    return ASSIGNMENTS_SORT_MODES.has(value) ? value : ASSIGNMENTS_DEFAULT_SORT;
+  } catch (e) { return ASSIGNMENTS_DEFAULT_SORT; }
+}
+
+function writeAssignmentsSort(value) {
+  try { sessionStorage.setItem(ASSIGNMENTS_SORT_KEY, value); }
+  catch (e) { /* מצב פרטי — פשוט לא נשמר */ }
+}
+
+// השוואה לפי עברית ואנגלית יחד (a, b, c ... א, ב, ג) — סדר שמוכר למשתמשות.
+// localeCompare מחזיר 0 כשהערכים שווים, ו-|| ממשיך להשוואה הבאה.
+const assignmentsCollator = new Intl.Collator(['he', 'en'], { sensitivity: 'base' });
+function compareAssignmentText(a, b) {
+  return assignmentsCollator.compare(a || '', b || '');
+}
+
+// מספר החותם של תאריך (0 לתאריך חסר) — להשוואה נומרית בלי הבדלי אזורי זמן
+function assignmentDateValue(a) {
+  const d = parseLocalDate(a.due_date);
+  return Number.isNaN(d.getTime()) ? 0 : d.getTime();
+}
+
+function assignmentCreatedValue(a) {
+  const d = new Date(a.created_at);
+  return Number.isNaN(d.getTime()) ? 0 : d.getTime();
+}
+
+// מחזיר עותק ממוין של המטלות. לכל מיון יש "שובר שוויון" קבוע
+// (בדרך כלל תאריך ההגשה) כדי שהסדר יהיה יציב בין רענונים.
+function sortAssignmentsForDisplay(assignments, mode) {
+  const list = [...assignments];
+  const byDateAsc = (a, b) => assignmentDateValue(a) - assignmentDateValue(b) || a.id - b.id;
+
+  switch (mode) {
+    case 'date_desc':
+      return list.sort((a, b) => assignmentDateValue(b) - assignmentDateValue(a) || b.id - a.id);
+    case 'subject_asc':
+      return list.sort((a, b) => compareAssignmentText(a.subject, b.subject) || byDateAsc(a, b));
+    case 'subject_desc':
+      return list.sort((a, b) => compareAssignmentText(b.subject, a.subject) || byDateAsc(a, b));
+    case 'title_asc':
+      return list.sort((a, b) => compareAssignmentText(a.title, b.title) || byDateAsc(a, b));
+    case 'title_desc':
+      return list.sort((a, b) => compareAssignmentText(b.title, a.title) || byDateAsc(a, b));
+    case 'incomplete_first':
+      return list.sort((a, b) =>
+        Number(assignmentUiState(a).completed) - Number(assignmentUiState(b).completed) || byDateAsc(a, b));
+    case 'completed_first':
+      return list.sort((a, b) =>
+        Number(assignmentUiState(b).completed) - Number(assignmentUiState(a).completed) || byDateAsc(a, b));
+    case 'newest_first':
+      return list.sort((a, b) => assignmentCreatedValue(b) - assignmentCreatedValue(a) || b.id - a.id);
+    case 'date_asc':
+    default:
+      return list.sort(byDateAsc);
+  }
+}
+
+// ממלא את מסנן המקצועות לפי המקצועות שקיימים בפועל במטלות,
+// ומשאיר את הבחירה הקודמת אם היא עדיין קיימת.
+function fillAssignmentsSubjectFilter(assignments, selectedValue) {
+  const filter = document.getElementById('assignments-subject-filter');
+  if (!filter) return;
+
+  const subjects = [...new Set(assignments.map(a => a.subject).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, 'he'));
+
+  filter.innerHTML = '<option value="">כל המקצועות</option>'
+    + subjects.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+
+  // אם המקצוע שנבחר כבר לא קיים ברשימה — חוזרים ל"כל המקצועות"
+  filter.value = selectedValue && subjects.includes(selectedValue) ? selectedValue : '';
+}
+
 async function loadAssignments() {
   const list = document.getElementById('assignments-list');
   const summary = document.getElementById('assignments-summary');
   const showHiddenButton = document.getElementById('show-hidden-assignments');
-  let showRemoved = false;
+  const filter = document.getElementById('assignments-subject-filter');
+  const hideSubjectButton = document.getElementById('hide-subject-assignments');
+  const sortSelect = document.getElementById('assignments-sort');
+  const subject = filter ? filter.value : '';
+  const sortMode = sortSelect ? sortSelect.value : ASSIGNMENTS_DEFAULT_SORT;
+  const showRemoved = readShowHiddenFlag();
 
   const renderAssignments = (assignments) => {
     const today = parseLocalDate(getDateKey(getLogicalToday()));
-    const removedCount = assignments.filter(a => assignmentUiState(a).gone).length;
-    const visibleAssignments = assignments.filter(a => showRemoved || !assignmentUiState(a).gone);
 
-    if (summary) summary.textContent = `${visibleAssignments.length} מטלות מוצגות`;
+    // סינון המקצוע לפני ההסתרה — כדי שספירת "כמה מוסתרות" תמיד תתייחס
+    // למה שמסונן כרגע, ולא לכל הכיתה.
+    const inSubject = subject
+      ? assignments.filter(a => normalizeSubjectName(a.subject) === normalizeSubjectName(subject))
+      : assignments;
+
+    const removedCount = inSubject.filter(a => assignmentUiState(a).gone).length;
+    // המיון על המטלות המוצגות בלבד. כאשר מוצגות גם המוסתרות תחת ההחזרה
+    // של מקצוע, הן משתלבות באותו סדר לפי המיון שנבחר.
+    const visibleAssignments = sortAssignmentsForDisplay(
+      inSubject.filter(a => showRemoved || !assignmentUiState(a).gone),
+      sortMode
+    );
+
+    // מה שההסתרה הקבוצתית תפעל עליו — בדיוק המטלות שמוצגות כרגע.
+    // כך מטלות ותיקות שכבר הוסתרו ואינן מוצגות לא נגררות שוב.
+    const shownIds = visibleAssignments.map(a => a.id);
+
+    if (summary) {
+      summary.textContent = subject
+        ? `${visibleAssignments.length} מטלות · ${subject}`
+        : `${visibleAssignments.length} מטלות מוצגות`;
+    }
     if (showHiddenButton) {
       showHiddenButton.style.display = removedCount > 0 ? 'inline-flex' : 'none';
       showHiddenButton.textContent = showRemoved
         ? 'חזרי לרשימה הרגילה'
         : `הציגי ${removedCount} מטלות שהוסרו אצלי`;
+    }
+    if (hideSubjectButton) {
+      // רק כשבחרו מקצוע ויש מטלות מוצגות לפעול עליהן
+      const canAct = Boolean(subject) && shownIds.length > 0;
+      hideSubjectButton.style.display = canAct ? 'inline-flex' : 'none';
+      hideSubjectButton.textContent = showRemoved
+        ? `↩ החזירי ${shownIds.length} מטלות של ${subject}`
+        : `🙈 הסתירי את ${shownIds.length} המטלות של ${subject}`;
+      // רשימת המזהים נשמרת על הכפתור עצמו — מכאן קורא הפונקציה
+      hideSubjectButton.dataset.assignmentIds = shownIds.join(',');
     }
     list.innerHTML = visibleAssignments.length ? '' : '<div class="empty-state">אין מטלות להצגה.</div>';
 
@@ -1850,14 +2113,77 @@ async function loadAssignments() {
   try {
     const res = await authFetch(`${API_URL}/assignments?userId=${currentUserId}`);
     const assignments = await res.json();
+
+    // בורר המקצועות נבנה מהמטלות עצמן, כדי שתמיד ישקף מה שבאמת קיים
+    fillAssignmentsSubjectFilter(assignments, subject);
+    // בחירת המיון נשמרת גם בין רענונים — לא מתאפסת בכל טעינת רשימה
+    if (sortSelect) sortSelect.value = sortMode;
     renderAssignments(assignments);
-    if (showHiddenButton) {
-      showHiddenButton.onclick = () => {
-        showRemoved = !showRemoved;
+
+    if (sortSelect) {
+      sortSelect.onchange = () => {
+        writeAssignmentsSort(sortSelect.value);
+        // מיון מחדש של הרשימה הקיימת — בלי לפנות לשרת
         renderAssignments(assignments);
       };
     }
+    if (filter) {
+      filter.onchange = () => {
+        // בחירת מקצוע תמיד מתחילה בתצוגה הרגילה (בלי המוסתרות), כדי
+        // שלא תיפתח ההסתרה של המקצוע הקודם בטעות
+        writeShowHiddenFlag(false);
+        loadAssignments();
+      };
+    }
+    if (showHiddenButton) {
+      showHiddenButton.onclick = () => {
+        writeShowHiddenFlag(!readShowHiddenFlag());
+        loadAssignments();
+      };
+    }
+    if (hideSubjectButton) {
+      hideSubjectButton.onclick = () => {
+        if (!subject) return;
+        // המזהים שמוצגים כרגע — בדיוק מה שהכפתור מציג ("הסתירי את N המטלות")
+        const ids = (hideSubjectButton.dataset.assignmentIds || '')
+          .split(',')
+          .map(v => Number(v))
+          .filter(v => Number.isInteger(v) && v > 0);
+        if (ids.length === 0) return;
+        toggleAssignmentsForSubject(subject, ids, !readShowHiddenFlag());
+      };
+    }
   } catch (err) { list.innerHTML = '<div class="empty-state">שגיאה בטעינת מטלות</div>'; }
+}
+
+// הסתרה/החזרה של מטלות המקצוע שמוצגות כרגע, בבת אחת — endpoint קבוצתי אחד.
+// במצב הרגיל מסתירים את מה שמוצג; במצב "הצגת מוסתרות" מחזירים את מה שמוצג.
+// assignmentIds נשלח מהלקוח כדי שהפעולה תגע רק במה שהמשתמשת רואה, ולא
+// במטלות ותיקות שכבר הוסתרו מזמן ואינן ברשימה.
+async function toggleAssignmentsForSubject(subject, assignmentIds, hidden) {
+  try {
+    const res = await authFetch(`${API_URL}/assignments/hide-subject`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subject, hidden, assignmentIds })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.error || 'שגיאה בעדכון הסתרת המקצוע', true);
+      return;
+    }
+    const affected = Number(data.affected) || 0;
+    showToast(hidden
+      ? `${affected} מטלות של ${subject} הוסתרו`
+      : `${affected} מטלות של ${subject} הוחזרו לרשימה`);
+    loadAssignments();
+    // הטאב "קבצים לפי מקצוע" מציג גם מטלות שהוסתרו אצל המשתמשת (isDeleted),
+    // ולכן ההסתרה הקבוצתית משנה אותו ישירות. index.html (העיצוב הקלאסי) אינו
+    // מכיל את הטאב כלל — אין לו מה לרענן.
+    if (typeof window.loadFilesBySubject === 'function') window.loadFilesBySubject();
+  } catch (err) {
+    showToast('תקלת תקשורת מול השרת', true);
+  }
 }
 
 // הסתרת מטלה שבוצעה (עין) או החזרתה. ההסתרה מתפוגגת 48 שעות מסימון הביצוע.
@@ -2651,6 +2977,9 @@ async function loadWeeklyCalendar() {
     const dayPersonalEvents = personalEvents.filter(e => e.date === dateString);
     const dayAssignments = assignments.filter(a => {
       if (!a.due_date) return false;
+      // מטלה שהוסרה/הוסתרה אצלה לא נשארת בלוח — כמו ברשימת המטלות,
+      // כדי שלא "תחזור" דרך הלוח השבועי.
+      if (assignmentUiState(a).gone) return false;
       return String(a.due_date).slice(0, 10) === dateString;
     });
 

@@ -638,6 +638,125 @@ router.post('/:id/toggle-hidden', auth, async (req, res) => {
   }
 });
 
+// 5א4. הסתרה/החזרה של *כל* מטלות המקצוע בבת אחת, כפי שהן מוצגות עכשיו.
+// אותה סמנטיקה בדיוק כמו /:id/toggle-hidden, רק על קבוצה:
+//   • מטלה שבוצעה → נעלמת אחרי 48 שעות
+//   • מטלה שלא בוצעה → נשארת מוסתרת עד החזרה מפורשת
+//
+// השרת אינו בוחר בעצמו מה זו "כל מטלות המקצוע" — הלקוח שולח את רשימת
+// המזהים *שמוצגת לו עכשיו* (assignmentIds). כך ההסתרה הקבוצתית נוגעת רק
+// במה שרואים, ולא במטלות ישנות שכבר הוסתרו מזמן (הן נעלמות מהרשימה
+// ופשוט לא נשלחות). ההחזרה (hidden:false) מקבלת את אותה רשימה.
+//
+// כל מזהה נבדק מול המקצוע הנבחר, כדי שלקוח לא יוכל להסתיר מטלות של
+// מקצוע אחר "במסווה".
+//
+// נתיב סטטי בעל מקטע אחד. כל נתיבי ה-POST שמקדימים אותו הם '/:id/<משהו>'
+// (שני מקטעים), ולכן אין להם סיכוי לבלוע את "hide-subject" כמזהה מטלה.
+router.post('/hide-subject', auth, async (req, res) => {
+  const userId = req.user.id;
+  const { subject, hidden, assignmentIds } = req.body || {};
+  const subjectValue = typeof subject === 'string' ? subject.trim() : '';
+
+  if (!subjectValue) {
+    return res.status(400).json({ error: 'נא לבחור מקצוע' });
+  }
+  if (!Array.isArray(assignmentIds)) {
+    return res.status(400).json({ error: 'נא לבחור מטלות להסתרה' });
+  }
+  // מזהים תקינים בלבד — מסננים לפני שמגיעים ל-SQL
+  const requestedIds = [...new Set(
+    assignmentIds
+      .map((id) => Number(id))
+      .filter((id) => Number.isInteger(id) && id > 0)
+  )];
+  const willHide = Boolean(hidden);
+
+  if (requestedIds.length === 0) {
+    return res.json({ hidden: willHide, affected: 0 });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    // המזהים הללו, בתנאי שהם באמת של המקצוע הנבחר ולא נמחקו אצל כולן
+    const targets = await client.query(
+      `SELECT a.id
+         FROM assignments a
+        WHERE a.id = ANY($1::int[])
+          AND UPPER(TRIM(a.subject)) = UPPER(TRIM($2))
+          AND a.deleted_at IS NULL`,
+      [requestedIds, subjectValue]
+    );
+
+    if (targets.rows.length === 0) {
+      await client.query('COMMIT');
+      return res.json({ hidden: willHide, affected: 0 });
+    }
+
+    const ids = targets.rows.map((r) => r.id);
+
+    if (willHide) {
+      // שתי הוספות-קבוציות: בוצעה מקבלת שעון 48 שעות, לא-בוצעה נשארת מוסתרת.
+      // ON CONFLICT מיישם את אותה החלטה גם על רשומה אישית קיימת.
+      await client.query(
+        `INSERT INTO private_notes (user_id, assignment_id, note_text, is_hidden, completed_at, hide_until)
+         SELECT $1, a.id, '', TRUE, NOW(), NOW() + INTERVAL '48 hours'
+           FROM assignments a
+          WHERE a.id = ANY($2::int[])
+            AND EXISTS (SELECT 1 FROM private_notes p
+                         WHERE p.user_id = $1 AND p.assignment_id = a.id AND p.is_completed = TRUE)
+         ON CONFLICT (user_id, assignment_id)
+         DO UPDATE SET
+           is_hidden = TRUE,
+           vanished_at = NULL,
+           completed_at = NOW(),
+           hide_until = NOW() + INTERVAL '48 hours',
+           updated_at = CURRENT_TIMESTAMP`,
+        [userId, ids]
+      );
+
+      // רשומות קיימות ומסומנות-בוצעה כבר טופלו למעלה; כאן נשארות רק
+      // מטלות שאין להן רשומה או שהרשומה שלהן לא בוצעה.
+      await client.query(
+        `INSERT INTO private_notes (user_id, assignment_id, note_text, is_hidden, is_completed, completed_at, hide_until)
+         SELECT $1, a.id, '', TRUE, FALSE, NULL, NULL
+           FROM assignments a
+          WHERE a.id = ANY($2::int[])
+            AND NOT EXISTS (SELECT 1 FROM private_notes p
+                             WHERE p.user_id = $1 AND p.assignment_id = a.id AND p.is_completed = TRUE)
+         ON CONFLICT (user_id, assignment_id)
+         DO UPDATE SET
+           is_hidden = TRUE,
+           vanished_at = NULL,
+           hide_until = NULL,
+           updated_at = CURRENT_TIMESTAMP`,
+        [userId, ids]
+      );
+    } else {
+      await client.query(
+        `UPDATE private_notes
+            SET is_hidden = FALSE,
+                vanished_at = NULL,
+                hide_until = NULL,
+                updated_at = CURRENT_TIMESTAMP
+          WHERE user_id = $1 AND assignment_id = ANY($2::int[])`,
+        [userId, ids]
+      );
+    }
+
+    await client.query('COMMIT');
+    res.json({ hidden: willHide, affected: ids.length });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error(err);
+    res.status(500).json({ error: 'שגיאה בעדכון הסתרת המקצוע' });
+  } finally {
+    client.release();
+  }
+});
+
 // 5ב. מחיקת מטלה לכולן — מחיקה רכה (deleted_at), כדי שמי שלא ביצעה
 // עדיין תראה אותה עם ציון, ומי שביצעה כבר לא תראה אותה.
 router.delete('/:id', async (req, res) => {

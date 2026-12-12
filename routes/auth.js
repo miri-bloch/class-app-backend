@@ -6,6 +6,7 @@ const { signToken } = require('../services/tokenService');
 const { hashPassword, comparePassword } = require('../services/passwordService');
 const { optionalAuth } = require('../middleware/auth');
 const googleAuth = require('../services/googleAuthService');
+const tenantRegistry = require('../services/tenantRegistry');
 
 // ניהול משתמשות מחוברות בזמן אמת (Heartbeat)
 const activeUsers = new Map();
@@ -83,6 +84,36 @@ router.patch('/notification-settings/:userId', optionalAuth, async (req, res) =>
 });
 
 // הרשמה למערכת
+// ================= בחירת כיתה (לפני התחברות) =================
+
+// רשימת הכיתות שמוצגות במסך הכניסה. slug ותצוגה בלבד —
+// בלי תיקיית דרייב ובלי שם שולח, שאינם עניינה של בנות הכיתה.
+router.get('/public-classes', (req, res) => {
+  if (!tenantRegistry.isLoaded()) {
+    return res.status(503).json({ error: 'רשימת הכיתות עוד לא נטענה — נסי שוב בעוד רגע' });
+  }
+  res.json({ classes: tenantRegistry.publicList() });
+});
+
+// ה-slug שהגיע מהלקוח (classSlug בגוף/בשאילתא, או הכותרת X-Class-Slug).
+// מחזיר רשומת כיתה או null. הערך עצמו הוא רק מפתח לחיפוש ברישום —
+// אין כאן שום שימוש בו כטקסט SQL.
+function requestedTenant(req) {
+  const raw = req.body?.classSlug ?? req.query?.classSlug ?? req.get('x-class-slug');
+  if (!tenantRegistry.isValidSlug(raw)) return null;
+  return tenantRegistry.bySlug(raw);
+}
+
+function classSlugMissing(res) {
+  res.status(400).json({ error: 'נא לבחור כיתה לפני ההמשך' });
+}
+
+// מסלולי הכניסה הם היחידים שעובדים לפני שיש טוקן עם כיתה, ולכן הכיתה
+// נבחרת כאן במפורש — או לפי בחירת המשתמשת, או כברירת מחדל לכיתה הוותיקה.
+function resolveLoginTenant(req) {
+  return requestedTenant(req) || tenantRegistry.getLegacyDefault();
+}
+
 router.post('/register', async (req, res) => {
   const { full_name, password } = req.body;
   // כתובות מייל נשמרות ומשוותות באותיות קטנות — התחברות אינה רגישה לאותיות
@@ -90,8 +121,14 @@ router.post('/register', async (req, res) => {
   if (!email) {
     return res.status(400).json({ error: 'נא למלא כתובת מייל' });
   }
+  const tenant = resolveLoginTenant(req);
+  if (!tenant) return classSlugMissing(res);
+
   try {
-    const existing = await pool.query('SELECT id FROM users WHERE LOWER(email) = $1', [email]);
+    const existing = await pool.query(
+      `SELECT id FROM ${tenant.schemaName}.users WHERE LOWER(email) = $1`,
+      [email]
+    );
     if (existing.rows.length > 0) {
       return res.status(400).json({ error: 'כתובת המייל כבר קיימת במערכת' });
     }
@@ -100,39 +137,69 @@ router.post('/register', async (req, res) => {
     const hashedPassword = await hashPassword(password);
 
     const newUser = await pool.query(
-      'INSERT INTO users (full_name, email, password_hash) VALUES ($1, $2, $3) RETURNING id, full_name, email',
+      `INSERT INTO ${tenant.schemaName}.users (full_name, email, password_hash)
+       VALUES ($1, $2, $3) RETURNING id, full_name, email`,
       [full_name, email, hashedPassword]
     );
 
     const savedUser = newUser.rows[0];
-    const token = signToken(savedUser);
-    res.status(201).json({ message: 'ההרשמה בוצעה בהצלחה', token, user: savedUser });
+    const token = signToken(savedUser, tenant);
+    res.status(201).json({
+      message: 'ההרשמה בוצעה בהצלחה',
+      token,
+      user: { ...savedUser, cls: tenant.slug }
+    });
   } catch (err) {
     console.error('שגיאה בהרשמה:', err);
     res.status(500).json({ error: 'שגיאת שרת בהרשמה' });
   }
 });
 
-// התחברות למערכת
+// התחברות למערכת.
+// המייל מחפש בכל הכיתות (זו הזהות היחידה שחוצה כיתות), והסיסמה נבדקת
+// מול כל מקום שבו המייל נמצא. בחירת הכיתה במסך הכניסה היא לא "חיפוש",
+// אלא מיון: אם המייל קיים בכיתה שבחרה — נכנסים לשם; אחרת נכנסים
+// למקום היחיד שבו המייל אכן נמצא. כך גם בחירה שגויה לא נועלת אף אחת החוצה,
+// והסיסמה אותו דבר. מייל שקיים ביותר מכיתה אחת ללא סיסמה זהה — לא מנחשים.
 router.post('/login', async (req, res) => {
   const { password } = req.body;
   const email = String(req.body.email || '').trim().toLowerCase();
   try {
-    const result = await pool.query('SELECT * FROM users WHERE LOWER(email) = $1', [email]);
-    if (result.rows.length === 0) {
+    const candidates = await tenantRegistry.findClassesByEmail(email);
+    if (candidates.length === 0) {
       return res.status(400).json({ error: 'שם משתמש או סיסמה שגויים' });
     }
 
-    const user = result.rows[0];
-    const ok = await comparePassword(password, user.password_hash);
-    if (!ok) {
-      return res.status(400).json({ error: 'שם משתמש או סיסמה שגויים' });
+    const preferred = requestedTenant(req);
+    const ordered = preferred
+      ? [...candidates.filter((c) => c.tenant.slug === preferred.slug),
+         ...candidates.filter((c) => c.tenant.slug !== preferred.slug)]
+      : candidates;
+
+    const matches = [];
+    for (const candidate of ordered) {
+      if (await comparePassword(password, candidate.user.password_hash)) {
+        matches.push(candidate);
+      }
     }
 
-    const safeUser = { id: user.id, full_name: user.full_name, email: user.email };
-    const token = signToken(safeUser);
+    if (matches.length === 0) {
+      return res.status(400).json({ error: 'שם משתמש או סיסמה שגויים' });
+    }
+    if (matches.length > 1) {
+      return res.status(409).json({
+        error: 'החשבון הזה קיים ביותר מכיתה אחת — יש לפנות למנהלת המערכת'
+      });
+    }
+
+    const { tenant, user } = matches[0];
+    const safeUser = { id: user.id, full_name: user.full_name, email: user.email, cls: tenant.slug };
+    const token = signToken(safeUser, tenant);
     // רישום החיבור האחרון
-    await pool.query('UPDATE users SET last_seen = CURRENT_TIMESTAMP WHERE id = $1', [user.id]);
+    await pool.query(
+      `UPDATE ${tenant.schemaName}.users SET last_seen = CURRENT_TIMESTAMP WHERE id = $1`,
+      [user.id]
+    );
     res.json({ message: 'התחברת בהצלחה', token, user: safeUser });
   } catch (err) {
     console.error('שגיאה בהתחברות:', err);
@@ -167,19 +234,28 @@ router.delete('/users/:id', async (req, res) => {
 router.post('/forgot-password', async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase();
   try {
-    const result = await pool.query('SELECT * FROM users WHERE LOWER(email) = $1', [email]);
-    if (result.rows.length === 0) {
+    const candidates = await tenantRegistry.findClassesByEmail(email);
+    if (candidates.length === 0) {
       return res.status(404).json({ error: 'כתובת המייל אינה קיימת במערכת' });
     }
 
-    const user = result.rows[0];
-    
+    // הכיתה שנבחרה במסך הכניסה משמשת רק למיון; אחרת הראשונה בסדר ה-id.
+    // קוד האיפוס נכתב לכל מקום שבו המייל נמצא — אותו מייל, אותה משתמשת.
+    const preferred = requestedTenant(req);
+    const target = (preferred && candidates.find((c) => c.tenant.slug === preferred.slug)) || candidates[0];
+    const user = target.user;
+
     // יצירת קוד איפוס חדש בן 4 ספרות. הקוד נשלח במייל, ורק הגיבוב שלו נשמר במסד.
     const resetCode = String(Math.floor(1000 + Math.random() * 9000));
     const hashedCode = await hashPassword(resetCode);
 
     // עדכון הסיסמה בגיבוב החדש — כך גם משתמשות חדשות וגם ישנות יקבלו קוד שימושי
-    await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [hashedCode, user.id]);
+    for (const candidate of candidates) {
+      await pool.query(
+        `UPDATE ${candidate.tenant.schemaName}.users SET password_hash = $1 WHERE id = $2`,
+        [hashedCode, candidate.user.id]
+      );
+    }
 
     // שליחת הקוד (4 ספרות) במייל האיפוס החדש
     await sendPasswordResetEmail(user.email, user.full_name, resetCode);
@@ -204,7 +280,11 @@ router.get('/google', async (req, res) => {
     return res.status(503).send('התחברות עם גוגל אינה מוגדרת בשרת');
   }
   try {
-    const authRequest = await googleAuth.createAuthRequest();
+    // הכיתה נכנסת לתוך ה-state, כי זו הדרך היחידה להעביר אותה
+    // דרך גוגל ובחזרה. בחירה חסרה — לא מניחשים: שולחים לבחור.
+    const tenant = requestedTenant(req);
+    if (!tenant) return classSlugMissing(res);
+    const authRequest = await googleAuth.createAuthRequest({ classSlug: tenant.slug });
     res.redirect(googleAuth.buildAuthUrl(req, authRequest));
   } catch (err) {
     console.error('שגיאה בפתיחת התחברות גוגל:', err);
@@ -227,38 +307,58 @@ router.get('/google/callback', async (req, res) => {
       return frontendError('תשובה לא תקינה מגוגל');
     }
 
-    const codeVerifier = await googleAuth.consumeState(state);
-    if (!codeVerifier) {
+    const stateInfo = await googleAuth.consumeState(state);
+    if (!stateInfo || !stateInfo.codeVerifier) {
       return frontendError('פג תוקף ניסיון ההתחברות — נסי שוב');
     }
+    // הכיתה שנבחרה לפני היציאה לגוגל. ה-state חתום על ידי גוגל, חד-פעמי
+    // ופג אחרי 10 דקות — אבל גם אם היה מזויף, הוא רק מפתח לרישום הכיתות.
+    const chosenTenant = stateInfo.classSlug ? tenantRegistry.bySlug(stateInfo.classSlug) : null;
+    if (!chosenTenant) {
+      return frontendError('הכיתה שנבחרה אינה זמינה — יש לבחור כיתה ולנסות שוב');
+    }
 
-    const googleUser = await googleAuth.exchangeCodeForUser(req, code, codeVerifier);
+    const googleUser = await googleAuth.exchangeCodeForUser(req, code, stateInfo.codeVerifier);
+    const googleEmail = String(googleUser.email || '').trim().toLowerCase();
+    if (!googleEmail) {
+      throw new Error('גוגל לא החזירה כתובת מייל');
+    }
+
+    // מייל קיים בכיתה אחרת — נכנסים לשם ולא יוצרים כפילות. הכיתה שנבחרה
+    // היא הראשונה לבדיקה; הפירוט זהה לזה של ההתחברות עם סיסמה.
+    const others = (await tenantRegistry.findClassesByEmail(googleEmail))
+      .filter((c) => c.tenant.slug !== chosenTenant.slug);
+    let tenant = chosenTenant;
+    if (others.length > 1) {
+      return frontendError('החשבון הזה קיים ביותר מכיתה אחת — יש לפנות למנהלת המערכת');
+    }
+    if (others.length === 1) tenant = others[0].tenant;
 
     // גוגל מחזירה "sub" — מזהה חשבון קבוע, גם אם המייל משתנה
     let result = await pool.query(
-      `UPDATE users
+      `UPDATE ${tenant.schemaName}.users
           SET last_seen = CURRENT_TIMESTAMP
         WHERE LOWER(email) = $1
         RETURNING id, full_name, email`,
-      [googleUser.email]
+      [googleEmail]
     );
 
     // משתמשת חדשה — נוצרת עם סיסמה ריקה: ניתן להתחבר רק דרך גוגל
     // (comparePassword של ערך ריק לעולם לא יתאים לסיסמה אמיתית)
     if (result.rows.length === 0) {
       const inserted = await pool.query(
-        `INSERT INTO users (full_name, email, password_hash, google_id, is_student)
+        `INSERT INTO ${tenant.schemaName}.users (full_name, email, password_hash, google_id, is_student)
          VALUES ($1, $2, '', $3, FALSE)
          ON CONFLICT (email) DO NOTHING
          RETURNING id, full_name, email`,
-        [googleUser.full_name || googleUser.email.split('@')[0], googleUser.email, googleUser.sub]
+        [googleUser.full_name || googleEmail.split('@')[0], googleEmail, googleUser.sub]
       );
       // אם מישהי נרשמה בדרך הרגילה בין השורות — משתמשים ברשומה שלה
       result = inserted.rows.length > 0
         ? inserted
         : await pool.query(
-            'SELECT id, full_name, email FROM users WHERE LOWER(email) = $1',
-            [googleUser.email]
+            `SELECT id, full_name, email FROM ${tenant.schemaName}.users WHERE LOWER(email) = $1`,
+            [googleEmail]
           );
     }
 
@@ -266,8 +366,8 @@ router.get('/google/callback', async (req, res) => {
       throw new Error('לא הצלחנו ליצור את החשבון');
     }
 
-    const savedUser = result.rows[0];
-    const token = signToken(savedUser);
+    const savedUser = { ...result.rows[0], cls: tenant.slug };
+    const token = signToken(savedUser, tenant);
 
     // הטוקן מועבר ל-frontend בפרמטר של הכתובת, שם הוא נשמר ב-localStorage
     // ואז מוסר מהכתובת. אין כאן סוד נוסף מלבד הטוקן עצמו.

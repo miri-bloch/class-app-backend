@@ -4,6 +4,7 @@ const cors = require('cors');
 const pool = require('./db');
 const path = require('path');
 const initScheduler = require('./services/scheduler');
+const tenantRegistry = require('./services/tenantRegistry');
 const { startPoolWarmup } = require('./services/sleepService');
 const { bootstrapSchema } = require('./database/schema');
 dotenv.config();
@@ -107,6 +108,14 @@ const PORT = process.env.PORT || 3000;
     client.release();
   }
 })();
+
+// רישום הכיתות — ה-allowlist היחיד לאילו סכימות מותר לגעת בהן.
+// רץ ברקע ואינו מעכב את עליית השרת: הרשימה עצמה מתחילה להיטען כאן, וכל
+// בקשה שצריכה כיתה ממתינה ל-ready() עד שהיא מוכנה (ר' middleware/tenant.js).
+// הטעות עצמה נרשמת; אם הטעינה תיכשל שוב ושוב — ראוטים יחזירו 503 ולא יניחו כיתה.
+tenantRegistry.init().catch((err) => {
+  console.error('שגיאה בטעינת רישום הכיתות:', err.message);
+});
 
 // שומר על חיבור חם למסד, כדי שהקו הטלפוני לא ימתין לחיבור מחדש בין שיחות.
 startPoolWarmup();

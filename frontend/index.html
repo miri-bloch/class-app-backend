@@ -52,6 +52,10 @@
       <section id="login-section" class="glass-card" style="width: 100%; max-width: 450px; margin: 0 auto;">
         <h2>התחברות למערכת</h2>
         <form id="login-form">
+          <!-- מוצג רק כשיש יותר מכיתה אחת (נבדק מול /api/auth/public-classes) -->
+          <div class="input-group" data-class-select-group style="display: none;">
+            <select id="login-class" aria-label="בחירת כיתה" required></select>
+          </div>
           <div class="input-group">
             <input type="email" id="email" placeholder="דואר אלקטרוני" required>
           </div>
@@ -111,6 +115,10 @@
       <section id="register-section" class="glass-card" style="width: 100%; max-width: 450px; margin: 0 auto; display: none;">
         <h2>הרשמה למערכת</h2>
         <form id="register-form">
+          <!-- מוצג רק כשיש יותר מכיתה אחת — הכיתה שאליה המשתמשת נרשמת -->
+          <div class="input-group" data-class-select-group style="display: none;">
+            <select id="register-class" aria-label="בחירת כיתה" required></select>
+          </div>
           <div class="input-group">
             <input type="text" id="reg-name" placeholder="שם מלא" required>
           </div>
@@ -149,6 +157,7 @@
         <button class="tab-btn" data-tab="tab-files-by-subject" role="tab">📂 קבצים לפי מקצוע</button>
         <button class="tab-btn" data-tab="tab-files" role="tab">📁 הקבצים שלי</button>
         <button class="tab-btn" data-tab="tab-calendar" role="tab">📅 לוח שנה</button>
+        <button class="tab-btn" data-tab="tab-sleep" role="tab">🌙 מבצע שינה</button>
       </nav>
 
       <!-- כרטיסייה: מטלות וביצוע (כולל סטטיסטיקות) -->
@@ -160,7 +169,24 @@
           <h2>📚 מטלות ושיעורי בית</h2>
           <div class="assignments-toolbar">
             <span id="assignments-summary" class="assignments-summary"></span>
-            <button id="show-hidden-assignments" class="text-action" type="button" style="display: none;">הציגי מטלות שהוסרו אצלי</button>
+            <div class="assignments-toolbar-actions">
+              <select id="assignments-subject-filter" class="assignments-subject-filter" aria-label="סינון מטלות לפי מקצוע">
+                <option value="">כל המקצועות</option>
+              </select>
+              <select id="assignments-sort" class="assignments-sort" aria-label="מיון המטלות">
+                <option value="date_asc">תאריך הגשה — קרוב קודם</option>
+                <option value="date_desc">תאריך הגשה — רחוק קודם</option>
+                <option value="subject_asc">מקצוע — א׳ עד ת׳</option>
+                <option value="subject_desc">מקצוע — ת׳ עד א׳</option>
+                <option value="title_asc">כותרת — א׳ עד ת׳</option>
+                <option value="title_desc">כותרת — ת׳ עד א׳</option>
+                <option value="incomplete_first">לא בוצעו קודם</option>
+                <option value="completed_first">בוצעו קודם</option>
+                <option value="newest_first">נוספו לאחרונה</option>
+              </select>
+              <button id="hide-subject-assignments" class="text-action" type="button" style="display: none;">הסתירי את כל מטלות המקצוע</button>
+              <button id="show-hidden-assignments" class="text-action" type="button" style="display: none;">הציגי מטלות שהוסרו אצלי</button>
+            </div>
           </div>
           <div id="assignments-list" class="assignments-grid assignment-list"></div>
 
@@ -356,6 +382,18 @@
           <div id="weekly-calendar-grid" class="weekly-calendar-grid"></div>
         </section>
       </section><!-- /tab-calendar -->
+
+      <!-- כרטיסייה: מבצע שינה.
+           התוכן כולו נבנה ב-JS (window.loadSleep ב-app.js), כדי שעיצוב חדש
+           ועיצוב ישן ישתמשו באותו קוד נתונים בדיוק. -->
+      <section class="tab-panel" id="tab-sleep">
+        <section class="glass-card full-width">
+          <h2>🌙 מבצע שינה</h2>
+          <div id="sleep-root" class="sleep-root">
+            <p class="empty-state">טוען נתוני שינה...</p>
+          </div>
+        </section>
+      </section><!-- /tab-sleep -->
 
     </div>
   </main>
