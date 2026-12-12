@@ -4,10 +4,107 @@ let currentUserId = null;
 let currentUserName = null;
 let currentToken = localStorage.getItem('class_app_token') || null;
 
-// שליחת בקשות עם הטוקן בכותרת Authorization כדי שהשרת יזהה מי באמת מחוברת
+// ===== בחירת כיתה במסך הכניסה =====
+// הכיתה נשמרת ב-localStorage כדי שמסך הכניסה יזכור את הבחירה של המשתמשת
+// בין ביקור לביקור. זו *לא* הרשאה — השרת מחליט לאיזו כיתה הבקשה שייכת
+// לפי הטוקן בחתימה, והכיתה כאן רק מסייעת למסך הכניסה לפני שיש טוקן.
+const SELECTED_CLASS_KEY = 'class_app_selected_class';
+let selectedClassSlug = localStorage.getItem(SELECTED_CLASS_KEY) || null;
+// הרשימה שהגיעה מהשרת — slug ושם לתצוגה. הרשימה עצמה מגיעה מהמסד.
+let availableClasses = [];
+
+// ה-slug שהמשתמשת בחרה במסך הכניסה, או null. הצורות מגיעות מהשרת בלבד.
+function getSelectedClassSlug() {
+  return selectedClassSlug;
+}
+
+function setSelectedClassSlug(slug) {
+  selectedClassSlug = slug || null;
+  if (selectedClassSlug) localStorage.setItem(SELECTED_CLASS_KEY, selectedClassSlug);
+  else localStorage.removeItem(SELECTED_CLASS_KEY);
+}
+
+function showClassChoiceMessage(message) {
+  const target = document.getElementById('login-message') || document.getElementById('register-message');
+  if (!target) {
+    showToast(message, true);
+    return;
+  }
+  target.textContent = message;
+  target.style.color = '#f43f5e';
+}
+
+// ממלא את בורר הכיתה. קיים רק כשבמסד יש יותר מכיתה אחת — במצב של כיתה
+// אחת אין מה לבחור, וטופס הכניסה נשאר בדיוק כפי שהוא היה.
+async function initClassSelector() {
+  const groups = Array.from(document.querySelectorAll('[data-class-select-group]'));
+  if (groups.length === 0) return;
+  let data;
+  try {
+    const res = await fetch(`${API_URL}/auth/public-classes`);
+    data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'שגיאה');
+  } catch (e) {
+    groups.forEach((group) => { group.style.display = 'none'; });
+    return;
+  }
+
+  availableClasses = Array.isArray(data.classes) ? data.classes : [];
+  if (availableClasses.length < 2) {
+    groups.forEach((group) => { group.style.display = 'none'; });
+    return;
+  }
+
+  // בחירה קודמת שנשמרה — אם הכיתה עדיין קיימת, משאירים אותה מסומנת
+  const known = availableClasses.some((c) => c.slug === selectedClassSlug);
+  if (!known) setSelectedClassSlug(null);
+  // בחירה שנשמרה מוצגת מיד בכל בוררי הכיתה — גם בטופס ההרשמה
+  // שנפתח אחר כך, בלי לחכות לשינוי בטופס הכניסה.
+  if (selectedClassSlug) {
+    document.querySelectorAll('[data-class-select-group] select').forEach((select) => {
+      if (!select.value || !availableClasses.some((c) => c.slug === select.value)) {
+        select.value = selectedClassSlug;
+      }
+    });
+  }
+
+  groups.forEach((group) => {
+    const select = group.querySelector('select');
+    if (!select) return;
+    select.innerHTML = '<option value="" disabled>בחרי כיתה...</option>'
+      + availableClasses
+        .map((c) => `<option value="${c.slug}">${c.display_name}</option>`)
+        .join('');
+    select.value = selectedClassSlug || '';
+    select.addEventListener('change', () => {
+      const slug = select.value;
+      setSelectedClassSlug(slug);
+      // שני הטפסים מציגים את אותה בחירה — שינוי באחד משקף את השני
+      document.querySelectorAll('[data-class-select-group] select').forEach((other) => {
+        if (other !== select) other.value = slug;
+      });
+    });
+    group.style.display = 'block';
+  });
+}
+
+// האם לבחור כיתה לפני שממשיכים. מחזיר true אם אפשר להמשיך.
+// התנאי הוא "יש מה לבחור" (יותר מכיתה אחת מהשרת) — לא בחירה קודמת,
+// כדי ששינוי שם של כיתה או הוספת כיתה לא ייחסמו על שמירה ישנה בדפדפן.
+function requireClassSelection() {
+  if (availableClasses.length < 2) return true;
+  if (selectedClassSlug && availableClasses.some((c) => c.slug === selectedClassSlug)) return true;
+  showClassChoiceMessage('נא לבחור כיתה');
+  return false;
+}
+
+// שליחת בקשות עם הטוקן בכותרת Authorization כדי שהשרת יזהה מי באמת מחוברת.
+// כשעוד אין טוקן (מסך הכניסה), הכיתה שנבחרה נשלחת בכותרת X-Class-Slug
+// כדי שהשרת ידע לאיזו כיתה לרשום ולאן להפנות את הכניסה.
 async function authFetch(url, options = {}) {
   const headers = new Headers(options.headers || {});
   if (currentToken) headers.set('Authorization', `Bearer ${currentToken}`);
+  else if (selectedClassSlug) headers.set('X-Class-Slug', selectedClassSlug);
   return fetch(url, { ...options, headers });
 }
 
@@ -68,8 +165,26 @@ async function initGoogleLoginButton() {
   }
 }
 
+// ההתחברות עם גוגל היא ניווט מלא (יציאה מהאתר וחזרה), ולכן הכיתה
+// חייבת להיות בכתובת. הכפתור הוא קישור — מעדכנים את href לפני כל לחיצה
+// לפי הבחירה הנוכחית. בחירה חסרה — לא מנווטים בכלל.
+function initGoogleClassLink() {
+  const link = document.querySelector('#google-login-box a[href^="/api/auth/google"]');
+  if (!link) return;
+  link.addEventListener('click', (e) => {
+    if (availableClasses.length < 2) return;
+    if (!requireClassSelection()) {
+      e.preventDefault();
+      return;
+    }
+    link.href = `/api/auth/google?classSlug=${encodeURIComponent(selectedClassSlug)}`;
+  });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   initGoogleLoginButton();
+  initClassSelector();
+  initGoogleClassLink();
   if (handleGoogleAuthReturn()) return;
 
   const savedUser = localStorage.getItem('class_app_user');
@@ -92,6 +207,9 @@ document.addEventListener('DOMContentLoaded', () => {
 function saveSession(user, token) {
   currentUserId = user.id;
   currentUserName = user.full_name;
+  // הכיתה שהשרת קבע — לא הבחירה שנשמרה בדפדפן. הן אמורות להיות זהות,
+  // אבל רק השרת יודע בוודאות, והוא זה שהחתים את הטוקן.
+  if (user.cls) setSelectedClassSlug(user.cls);
   localStorage.setItem('class_app_user', JSON.stringify(user));
   localStorage.setItem('class_app_time', Date.now().toString());
   // שמירת הטוקן כדי שפעולות מאובטחות (שליחת קבצים למייל, ניהול תור החלב) יצליחו.
@@ -265,6 +383,8 @@ document.getElementById('register-form').addEventListener('submit', async (e) =>
   const password = document.getElementById('reg-password').value;
   const msg = document.getElementById('register-message');
 
+  if (!requireClassSelection()) return;
+
   try {
     const res = await authFetch(`${API_URL}/auth/register`, {
       method: 'POST',
@@ -291,6 +411,8 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
   const email = document.getElementById('email').value.trim().toLowerCase();
   const password = document.getElementById('password').value;
   const msg = document.getElementById('login-message');
+
+  if (!requireClassSelection()) return;
 
   try {
     const res = await authFetch(`${API_URL}/auth/login`, {
