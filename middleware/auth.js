@@ -8,11 +8,23 @@
 
 const { verifyToken } = require('../services/tokenService');
 
+// טוקן שנחתם בכיתה אחת (cls) לא ישמש בקשה שנפתחה על סכימה אחרת.
+// שני הצדדים מגיעים מאותו מקור בלבד — הטוקן החתום והרישום המאומת של
+// הכיתות — ולכן זו בדיקת עקביות פנימית, לא בחירה של הלקוח.
+// אם אין claim בטוקן, או שהבקשה לא עברה ניתוב כיתה (מסלול ימות) —
+// אין עם מה להשוות, וממשיכים כרגיל.
+function classMismatch(req, user) {
+  return Boolean(user && user.cls && req.classSlug && user.cls !== req.classSlug);
+}
+
 // אימות חובה: ללא טוקן חוקי הבקשה נדחית עם 401.
 function auth(req, res, next) {
   const user = resolveUser(req);
   if (!user) {
     return res.status(401).json({ error: 'נדרשת התחברות לביצוע פעולה זו' });
+  }
+  if (classMismatch(req, user)) {
+    return res.status(401).json({ error: 'נדרשת התחברות מחדש' });
   }
   req.user = user;
   next();
@@ -23,7 +35,9 @@ function auth(req, res, next) {
 // - אם לא — נשען על userId מהלקוח (מדור ישן).
 function optionalAuth(req, res, next) {
   const user = resolveUser(req);
-  if (user) {
+  // טוקן של כיתה אחרת אינו זהות בבקשה הזו — עדיף בלי משתמשת מאשר עם
+  // id של כיתה אחרת (שם id הוא פר-סכימה).
+  if (user && !classMismatch(req, user)) {
     req.user = user;
   } else {
     req.user = null;

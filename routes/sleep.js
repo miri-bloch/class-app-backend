@@ -22,13 +22,14 @@ const clientIp = (req) => req.headers['x-forwarded-for']?.split(',')[0]?.trim() 
 
 // כל מה שמסך השינה צריך בקריאה אחת — לצפייה בלבד, בלי דיווח
 router.get('/me', auth, async (req, res) => {
+  const db = req.db;
   try {
-    const settings = await sleepService.getUserSettings(req.user.id);
+    const settings = await sleepService.getUserSettings(req.user.id, db);
     if (!settings) return res.status(404).json({ error: 'המשתמשת לא נמצאה' });
-    const [stats, night] = await Promise.all([
-      sleepService.getUserStats(req.user.id, 30),
-      sleepService.getPersonalNight(req.user.id),
-    ]);
+    // שני השאילתות על אותו חיבור של הבקשה — חייבות לרוץ בסדר ולא במקביל
+    // (חיבור יחיד לא מריץ שתי שאילתות בו-זמנית).
+    const stats = await sleepService.getUserStats(req.user.id, 30, db);
+    const night = await sleepService.getPersonalNight(req.user.id, req.query.date || null, db);
     res.json({
       settings: {
         full_name: settings.full_name,
@@ -47,7 +48,7 @@ router.get('/me', auth, async (req, res) => {
 
 router.get('/me/stats', auth, async (req, res) => {
   try {
-    res.json(await sleepService.getUserStats(req.user.id, 60));
+    res.json(await sleepService.getUserStats(req.user.id, 60, req.db));
   } catch (err) {
     console.error('שגיאה בסטטיסטיקת שינה:', err);
     res.status(500).json({ error: 'שגיאה בטעינת הסטטיסטיקה' });
@@ -58,7 +59,7 @@ router.get('/me/stats', auth, async (req, res) => {
 // במכוון אין שמות של בנות אחרות בתשובה.
 router.get('/me/night', auth, async (req, res) => {
   try {
-    res.json(await sleepService.getPersonalNight(req.user.id, req.query.date || null));
+    res.json(await sleepService.getPersonalNight(req.user.id, req.query.date || null, req.db));
   } catch (err) {
     console.error('שגיאה בטעינת הלילה האישי:', err);
     res.status(500).json({ error: 'שגיאה בטעינת נתוני הלילה' });
@@ -82,10 +83,11 @@ router.patch('/me/settings', auth, async (req, res) => {
   }
   if (!updates.length) return res.status(400).json({ error: 'לא נשלחו שדות לעדכון' });
 
+  const db = req.db;
   try {
     values.push(req.user.id);
-    await pool.query(`UPDATE users SET ${updates.join(', ')} WHERE id = $${values.length}`, values);
-    const settings = await sleepService.getUserSettings(req.user.id);
+    await db.query(`UPDATE users SET ${updates.join(', ')} WHERE id = $${values.length}`, values);
+    const settings = await sleepService.getUserSettings(req.user.id, db);
     res.json({
       message: 'ההגדרות נשמרו',
       settings: {
@@ -110,7 +112,7 @@ router.patch('/me/settings', auth, async (req, res) => {
 
 router.get('/me/reminder', auth, async (req, res) => {
   try {
-    const reminder = await sleepService.getSleepReminder(req.user.id);
+    const reminder = await sleepService.getSleepReminder(req.user.id, req.db);
     res.json({ reminder, canEnable: yemotOutbound.isEnabled() });
   } catch (err) {
     console.error('שגיאה בטעינת הגדרות הצינתוק:', err);
@@ -130,7 +132,7 @@ router.put('/me/reminder', auth, async (req, res) => {
   }
 
   try {
-    const result = await sleepService.setSleepReminder(req.user.id, { enabled: isOn, time });
+    const result = await sleepService.setSleepReminder(req.user.id, { enabled: isOn, time }, req.db);
     if (!result) return res.status(404).json({ error: 'המשתמשת לא נמצאה' });
     if (result.error) return res.status(400).json({ error: result.error });
     res.json({ message: isOn ? 'התזכורת הופעלה' : 'התזכורת כובתה', reminder: result });
@@ -342,14 +344,14 @@ async function handleStatus(req, res) {
   const end = `&go_to_folder=${SLEEP_END_FOLDER}`;
 
   try {
-    const user = await sleepService.getUserByPhone(phone);
+    const user = await sleepService.getUserByPhone(phone, pool);
     if (!user) {
       return yemotText(res, `id_list_message=t-המספר הזה אינו רשום במבצע${end}`);
     }
 
     // השם הפרטי בלבד — נוח יותר לקול, ופונה לבת כמו חברה
     const firstName = String(user.full_name || '').trim().split(/\s+/)[0] || 'החברה שלנו';
-    const stats = await sleepService.getUserStats(user.id, 60);
+    const stats = await sleepService.getUserStats(user.id, 60, pool);
     const parts = [`${greetingForNow()} ${firstName}`];
 
     if (!stats.totalNights) {
@@ -428,25 +430,25 @@ async function handleRanking(req, res) {
   const end = `&go_to_folder=${SLEEP_END_FOLDER}`;
 
   try {
-    const user = await sleepService.getUserByPhone(phone);
+    const user = await sleepService.getUserByPhone(phone, pool);
     if (!user) {
       return yemotText(res, `id_list_message=t-המספר הזה אינו רשום במבצע${end}`);
     }
 
-    const night = await sleepService.getPersonalNight(user.id);
+    const night = await sleepService.getPersonalNight(user.id, null, pool);
     const parts = [];
 
     // ברירת מחדל: "אתמול" (הלילה הלוגי של אתמול). אם אתמול לא הספיקה לדווח,
     // אומרים לה את הלילה האחרון שהיה לו דיווח ולא "לא נרשמת" — הדירוג של
     // לילה בלי דיווח ריק לגמרי, ואין מה להגיד בה.
     if (!night.myBedtime) {
-      const stats = await sleepService.getUserStats(user.id, 60);
+      const stats = await sleepService.getUserStats(user.id, 60, pool);
       if (!stats.lastNight?.bedtime) {
         parts.push('עוד אין לך דיווחים בקו, התקשרי הלילה והקישי אחת כדי להתחיל');
         parts.push(`בסך הכול אתמול דיווחו ${numberInWords(night.reportedCount)} מתוך ${numberInWords(night.participants)}`);
         return yemotText(res, `id_list_message=t-${parts.join(', ')}${end}`);
       }
-      const fallback = await sleepService.getPersonalNight(user.id, stats.lastNight.sleep_date);
+      const fallback = await sleepService.getPersonalNight(user.id, stats.lastNight.sleep_date, pool);
       parts.push(`בלילה האחרון שנרשמת, בשעה ${fallback.myBedtime}`);
       if (!addRankingPart(parts, fallback.ranking, 'באותו לילה')) {
         parts.push('הלילה הזה עוד לא נכנס לספירה של המבצע');
@@ -628,7 +630,7 @@ async function handleYemot(req, res) {
       return yemotText(res, response);
     }
 
-    const user = await sleepService.getUserByPhone(phone);
+    const user = await sleepService.getUserByPhone(phone, pool);
     if (!user) {
       const response = `id_list_message=t-המספר הזה אינו רשום במבצע&go_to_folder=${SLEEP_END_FOLDER}`;
       if (callId) await saveCallResponse(callId, null, null, response, 'unknown_phone', diagParams);
@@ -685,7 +687,7 @@ async function handleAutoReport(req, res, callId, phone, pressedDigit, diagParam
     return yemotText(res, response);
   }
 
-  const user = await sleepService.getUserByPhone(phone);
+  const user = await sleepService.getUserByPhone(phone, pool);
   if (!user) {
     const response = `id_list_message=t-המספר הזה אינו רשום במבצע&go_to_folder=${SLEEP_END_FOLDER}`;
     if (callId) await saveCallResponse(callId, null, null, response, 'unknown_phone', diagParams);
@@ -721,7 +723,7 @@ async function handleAutoReport(req, res, callId, phone, pressedDigit, diagParam
 // את ההודעה. לכן סימן המינוס מוחלף תמיד במילים, ומספרים כמו "30" נכתבים
 // במילים ("שלושים") — אין בו מקף.
 async function getCallStats(userId) {
-  const stats = await sleepService.getUserStats(userId, 60);
+  const stats = await sleepService.getUserStats(userId, 60, pool);
   const parts = ['לילה טוב'];
 
   // מספרים קטנים במילים — כדי שלא ייווצר מקף כמו ב-"30 הימים".

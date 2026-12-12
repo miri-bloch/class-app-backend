@@ -1,6 +1,5 @@
 const express = require('express');
 const router = express.Router();
-const pool = require('../db');
 const { auth, optionalAuth } = require('../middleware/auth');
 
 // נורמליזציה להשוואת שמות אירועים (התעלמות מרווחים עודפים ורגישות רישיות)
@@ -9,8 +8,8 @@ function normalizeTitle(title) {
 }
 
 // כמות כל מי שאישרו/הצטרפו לאירוע = 1 (היוצרת) + מספר ההצטרפויות הייחודיות
-async function getConfirmCount(eventId) {
-  const res = await pool.query(
+async function getConfirmCount(db, eventId) {
+  const res = await db.query(
     `SELECT confirm_count FROM shared_events WHERE id = $1`,
     [eventId]
   );
@@ -19,8 +18,9 @@ async function getConfirmCount(eventId) {
 
 // קבלת כל האירועים המשותפים
 router.get('/', async (req, res) => {
+  const db = req.db;
   try {
-    const result = await pool.query(`
+    const result = await db.query(`
       SELECT id, title, event_date, created_by_name, confirm_count
       FROM shared_events
       ORDER BY event_date ASC
@@ -44,9 +44,10 @@ router.post('/', optionalAuth, async (req, res) => {
   const userId = req.user?.id ?? req.body.userId ?? null;
   const userName = req.user?.full_name ?? req.body.userName ?? 'משתמשת';
 
+  const db = req.db;
   try {
     // חיפוש אירוע קיים באותו תאריך עם כותרת דומה (כדי למנוע כפילויות)
-    const existing = await pool.query(`
+    const existing = await db.query(`
       SELECT * FROM shared_events
       WHERE event_date = $1
     `, [event_date]);
@@ -69,7 +70,7 @@ router.post('/', optionalAuth, async (req, res) => {
       });
     }
 
-    const result = await pool.query(
+    const result = await db.query(
       `INSERT INTO shared_events (title, event_date, user_id, created_by_name, confirm_count)
        VALUES ($1, $2, $3, $4, 1)
        RETURNING *`,
@@ -87,8 +88,9 @@ router.post('/:id/confirm', optionalAuth, async (req, res) => {
   const eventId = req.params.id;
   const userId = req.user?.id ?? (req.body.userId || null);
 
+  const db = req.db;
   try {
-    const ev = await pool.query(
+    const ev = await db.query(
       `SELECT id, user_id, confirm_count FROM shared_events WHERE id = $1`,
       [eventId]
     );
@@ -106,7 +108,7 @@ router.post('/:id/confirm', optionalAuth, async (req, res) => {
     // הצטרפות חייבת זהות אמיתית (טוקן או userId): ללא זהות אין דרך למנוע כפילות,
     // ולכן איננו רושמים כלל (כל משתמשת מחוברת ממילא).
     if (userId) {
-      const join = await pool.query(
+      const join = await db.query(
         `INSERT INTO event_confirmations (event_id, user_id)
          VALUES ($1, $2)
          ON CONFLICT (event_id, user_id) DO NOTHING
@@ -115,14 +117,14 @@ router.post('/:id/confirm', optionalAuth, async (req, res) => {
       );
 
       if (join.rows.length > 0) {
-        await pool.query(
+        await db.query(
           `UPDATE shared_events SET confirm_count = confirm_count + 1 WHERE id = $1`,
           [eventId]
         );
       }
     }
 
-    const count = await getConfirmCount(eventId);
+    const count = await getConfirmCount(db, eventId);
     res.json({ id: eventId, confirm_count: count, already: false });
   } catch (err) {
     console.error(err);
@@ -135,8 +137,9 @@ router.post('/:id/confirm', optionalAuth, async (req, res) => {
 // שליפת האירועים האישיים של המשתמשת המחוברת בלבד
 router.get('/personal', optionalAuth, async (req, res) => {
   const userId = req.user?.id ?? req.query.userId ?? null;
+  const db = req.db;
   try {
-    const result = await pool.query(
+    const result = await db.query(
       `SELECT id, title, event_date
        FROM personal_events
        WHERE user_id = $1
@@ -162,8 +165,9 @@ router.post('/personal', optionalAuth, async (req, res) => {
     return res.status(401).json({ error: 'נדרשת התחברות להוספת אירוע אישי' });
   }
 
+  const db = req.db;
   try {
-    const result = await pool.query(
+    const result = await db.query(
       `INSERT INTO personal_events (title, event_date, user_id)
        VALUES ($1, $2, $3)
        RETURNING *`,
@@ -181,8 +185,9 @@ router.delete('/personal/:id', auth, async (req, res) => {
   const eventId = req.params.id;
   const userId = req.user?.id;
 
+  const db = req.db;
   try {
-    const result = await pool.query(
+    const result = await db.query(
       `DELETE FROM personal_events
        WHERE id = $1 AND user_id = $2
        RETURNING *`,
@@ -204,8 +209,9 @@ router.delete('/personal/:id', auth, async (req, res) => {
 router.delete('/:id', auth, async (req, res) => {
   const eventId = req.params.id;
 
+  const db = req.db;
   try {
-    const result = await pool.query(
+    const result = await db.query(
       'DELETE FROM shared_events WHERE id = $1 RETURNING *',
       [eventId]
     );

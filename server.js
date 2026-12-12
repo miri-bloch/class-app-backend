@@ -4,8 +4,10 @@ const cors = require('cors');
 const pool = require('./db');
 const path = require('path');
 const initScheduler = require('./services/scheduler');
+const tenantRegistry = require('./services/tenantRegistry');
 const { startPoolWarmup } = require('./services/sleepService');
 const { bootstrapSchema } = require('./database/schema');
+const { tenantAttach } = require('./middleware/tenant');
 dotenv.config();
 
 const app = express();
@@ -19,6 +21,14 @@ app.use(express.json({ limit: '8mb' }));
 // ימות המשיח (api_url_post=yes) שולחת פרמטרים כ-form-urlencoded, לא כ-JSON.
 // בלי זה קו השינה היה מקבל בקשה עם גוף ריק ומאבד את הספרות/מזהה השיחה.
 app.use(express.urlencoded({ extended: false, limit: '64kb' }));
+
+// ניתוב לפי כיתה — מקום אחד לכל בקשה: הבוחר את הסכימה, פותח עבורה
+// טרנזקציה ושם את החיבור שלה על req.db. חייב להיות אחרי קריאת הגוף
+// (יש נתיבים שמבקשים כיתה בגוף) ולפני כל ראוט של API.
+//
+// הקבצים הסטטיים וה-index יושבים לפניו בכוונה — הם לא נוגעים במסד,
+// ואין טעם לתפוס להם חיבור מהמאגר.
+app.use(tenantAttach());
 
 // הגדרת תיקיית ה-frontend כתיקייה סטטית
 app.use(express.static(path.join(__dirname, 'frontend')));
@@ -68,6 +78,8 @@ app.use('/api/feedback', feedbackRoutes);
 app.use('/api/sleep', sleepRoutes);
 // לראות בפועל מה ימות שולחת: פותחים בימות שלוחת api עם api_link ל-/_echo
 // (במקום /yemot), מתקשרים, ובודקים בלוג את רשימת הפרמטרים שהגיעו.
+// אבחון בלבד — לא נוגע במסד, אך הוא עדיין עובר ב-middleware שמעל, ומקבל
+// את class_1 כמו כל נתיב ציבורי. לא הוזז לפניו, כדי לא לפתוח מסלול בלי כיתה.
 app.post('/_echo', (req, res) => {
   const params = { ...(req.body || {}), ...(req.query || {}) };
   const redacted = {};
@@ -80,7 +92,7 @@ app.post('/_echo', (req, res) => {
   res.type('text/plain; charset=utf-8').send('noop');
 });
 
-// בדיקת בריאות השרת
+// בדיקת בריאות השרת. נתיב ציבורי ב-middleware, אבל בכל מקרה אינו נוגע במסד.
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', message: 'השרת עובד מצוין!' });
 });
@@ -107,6 +119,14 @@ const PORT = process.env.PORT || 3000;
     client.release();
   }
 })();
+
+// רישום הכיתות — ה-allowlist היחיד לאילו סכימות מותר לגעת בהן.
+// רץ ברקע ואינו מעכב את עליית השרת: הרשימה עצמה מתחילה להיטען כאן, וכל
+// בקשה שצריכה כיתה ממתינה ל-ready() עד שהיא מוכנה (ר' middleware/tenant.js).
+// הטעות עצמה נרשמת; אם הטעינה תיכשל שוב ושוב — ראוטים יחזירו 503 ולא יניחו כיתה.
+tenantRegistry.init().catch((err) => {
+  console.error('שגיאה בטעינת רישום הכיתות:', err.message);
+});
 
 // שומר על חיבור חם למסד, כדי שהקו הטלפוני לא ימתין לחיבור מחדש בין שיחות.
 startPoolWarmup();

@@ -1,12 +1,11 @@
 const express = require('express');
 const router = express.Router();
-const pool = require('../db');
 const { sendBrandedEmail } = require('../services/emailService');
 const { auth, optionalAuth } = require('../middleware/auth');
 
 // קריאת כל שורות הסיבוב ממוינות לפי הסדר, כולל פרטי המשתמשת.
-async function getRotationRows() {
-  const res = await pool.query(
+async function getRotationRows(db) {
+  const res = await db.query(
     `SELECT mr.id, mr.position, mr.is_current, mr.user_id, u.full_name, u.email
      FROM milk_rotation mr
      JOIN users u ON mr.user_id = u.id
@@ -26,8 +25,9 @@ async function notifyNext(nextUser) {
 
 // שליפת מצב התור — מי הנוכחית, מי הבאות, ואיזו משתמשת היא המחוברת.
 router.get('/', optionalAuth, async (req, res) => {
+  const db = req.db;
   try {
-    const rows = await getRotationRows();
+    const rows = await getRotationRows(db);
 
     if (rows.length === 0) {
       return res.json({ current: null, upcoming: [], rotation: [], is_mine: false });
@@ -63,29 +63,28 @@ router.post('/rotation', auth, async (req, res) => {
     return res.status(400).json({ error: 'רשימת המשתמשות אינה תקינה' });
   }
 
-  const client = await pool.connect();
+  // החלפה שלמה של הסדר בטרנזקציה אחת: אם הכנסה באמצע נכשלת,
+  // כל המחיקה מתבטלת. ה-BEGIN/COMMIT שייכים ל-middleware/tenant —
+  // כאן רק משתמשים ב-req.db, וה-ROLLBACK נעשה על ידי השגיאה עצמה.
+  const db = req.db;
   try {
-    await client.query('BEGIN');
-    await client.query('DELETE FROM milk_rotation');
+    await db.query('DELETE FROM milk_rotation');
     const insert = 'INSERT INTO milk_rotation (user_id, position, is_current) VALUES ($1, $2, $3)';
     for (let i = 0; i < sanitized.length; i++) {
-      await client.query(insert, [sanitized[i], i + 1, i === 0]);
+      await db.query(insert, [sanitized[i], i + 1, i === 0]);
     }
-    await client.query('COMMIT');
     res.json({ message: 'סדר התור נשמר בהצלחה' });
   } catch (err) {
-    await client.query('ROLLBACK');
     console.error(err);
     res.status(500).json({ error: 'שגיאה בשמירת סדר התור' });
-  } finally {
-    client.release();
   }
 });
 
 // מעבר אוטומטי לתורנית הבאה בסיבוב (+ מייל לבאה), או גלגול חזרה לראש.
 router.patch('/advance', auth, async (req, res) => {
+  const db = req.db;
   try {
-    const rows = await getRotationRows();
+    const rows = await getRotationRows(db);
     if (rows.length === 0) {
       return res.status(400).json({ error: 'כרגע אין סדר תור מוגדר' });
     }
@@ -98,18 +97,10 @@ router.patch('/advance', auth, async (req, res) => {
     let next = rows.find(r => r.position > currentPos);
     if (!next) next = rows[0];
 
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query('UPDATE milk_rotation SET is_current = FALSE');
-      await client.query('UPDATE milk_rotation SET is_current = TRUE WHERE user_id = $1', [next.user_id]);
-      await client.query('COMMIT');
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+    // שתי העדכונים חייבים להישאר יחד — הם רצים על החיבור של הבקשה,
+    // בתוך אותה טרנזקציה שנסגרת על ידי ה-middleware.
+    await db.query('UPDATE milk_rotation SET is_current = FALSE');
+    await db.query('UPDATE milk_rotation SET is_current = TRUE WHERE user_id = $1', [next.user_id]);
 
     // שליחת מייל לבאה — הלוגיקה נשמרה כפי שהייתה קיימת.
     try {

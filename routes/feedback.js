@@ -95,10 +95,16 @@ router.post('/', auth, async (req, res) => {
       attachments.length ? attachments : undefined
     );
 
-    await req.app.locals.pool?.query?.(
-      `INSERT INTO feedback_reports (user_id, type, description) VALUES ($1, $2, $3)`,
-      [userId, type || 'other', String(description).trim()]
-    ).catch(() => {});
+    // הדיווח נשמר בכיתה של המשתמשת (req.db). שמירה היא "מיטב המאמץ" —
+    // המייל כבר יצא, ולכן כשל בשמירה לא מפיל את התגובה למשתמשת.
+    try {
+      await req.db.query(
+        `INSERT INTO feedback_reports (user_id, type, description) VALUES ($1, $2, $3)`,
+        [userId, type || 'other', String(description).trim()]
+      );
+    } catch (dbErr) {
+      console.error('שגיאה בשמירת דיווח המשוב:', dbErr.message);
+    }
 
     res.json({ message: 'הדיווח נשלח בהצלחה, תודה!' });
   } catch (err) {

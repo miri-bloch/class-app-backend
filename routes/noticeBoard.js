@@ -1,7 +1,6 @@
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
-const pool = require('../db');
 const { uploadFileToDrive, downloadFileFromDrive } = require('../services/driveService');
 const { sendBrandedEmail, sendBrandedEmailWithAttachment } = require('../services/emailService');
 const { auth, optionalAuth } = require('../middleware/auth');
@@ -32,8 +31,9 @@ function normalizeFilename(filename) {
 
 // שליפת כל המודעות
 router.get('/', async (req, res) => {
+  const db = req.db;
   try {
-    const result = await pool.query(
+    const result = await db.query(
       `SELECT n.*, u.full_name as author_name,
               COALESCE(
                 (SELECT json_agg(json_build_object(
@@ -66,8 +66,9 @@ router.post('/', optionalAuth, uploadAttachments, async (req, res) => {
     return res.status(401).json({ error: 'נדרשת התחברות לפרסום מודעה' });
   }
 
+  const db = req.db;
   try {
-    const newNotice = await pool.query(
+    const newNotice = await db.query(
       `INSERT INTO notice_board (author_id, title, content, is_important)
        VALUES ($1, $2, $3, $4) RETURNING *`,
       [author_id, title, content, is_important || false]
@@ -81,7 +82,7 @@ router.post('/', optionalAuth, uploadAttachments, async (req, res) => {
       const attachmentName = normalizeFilename(file.originalname);
       try {
         const driveData = await uploadFileToDrive({ ...file, originalname: attachmentName });
-        const row = await pool.query(
+        const row = await db.query(
           `INSERT INTO notice_files
              (notice_id, original_name, drive_file_id, drive_web_view_link, mime_type)
            VALUES ($1, $2, $3, $4, $5) RETURNING *`,
@@ -96,7 +97,7 @@ router.post('/', optionalAuth, uploadAttachments, async (req, res) => {
     // שמירת הקובץ הראשון בשדות הישנים לתאימות לאחור
     const first = savedFiles[0];
     if (first) {
-      await pool.query(
+      await db.query(
         `UPDATE notice_board
             SET drive_file_id = $1, drive_web_view_link = $2, attachment_name = $3
           WHERE id = $4`,
@@ -113,7 +114,7 @@ router.post('/', optionalAuth, uploadAttachments, async (req, res) => {
       : '';
 
     // שליחת מייל אוטומטי לכל המשתמשות הרשומות דרך Brevo
-    const usersResult = await pool.query('SELECT email FROM users WHERE email IS NOT NULL');
+    const usersResult = await db.query('SELECT email FROM users WHERE email IS NOT NULL');
     let emailFailures = 0;
     for (const user of usersResult.rows) {
       try {
@@ -150,8 +151,9 @@ router.post('/', optionalAuth, uploadAttachments, async (req, res) => {
 // מחיקת הודעה מלוח המודעות
 router.delete('/:id', auth, async (req, res) => {
   const { id } = req.params;
+  const db = req.db;
   try {
-    await pool.query('DELETE FROM notice_board WHERE id = $1', [id]);
+    await db.query('DELETE FROM notice_board WHERE id = $1', [id]);
     res.json({ message: 'ההודעה הוסרה בהצלחה' });
   } catch (err) {
     console.error(err);
@@ -164,9 +166,10 @@ router.delete('/:id', auth, async (req, res) => {
 router.post('/files/:fileId/send-to-email', auth, async (req, res) => {
   const userId = req.user.id;
   const { fileId } = req.params;
+  const db = req.db;
 
   try {
-    const fileRes = await pool.query(
+    const fileRes = await db.query(
       `SELECT f.original_name, f.drive_file_id, f.mime_type, n.title
        FROM notice_files f
        JOIN notice_board n ON n.id = f.notice_id
@@ -178,7 +181,7 @@ router.post('/files/:fileId/send-to-email', auth, async (req, res) => {
     }
     const file = fileRes.rows[0];
 
-    const userRes = await pool.query(
+    const userRes = await db.query(
       'SELECT full_name, email FROM users WHERE id = $1',
       [userId]
     );

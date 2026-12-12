@@ -7,7 +7,6 @@
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
-const pool = require('../db');
 const { uploadFileToDrive, downloadFileFromDrive, deleteFileFromDrive, getOrCreateFolder } = require('../services/driveService');
 const { auth } = require('../middleware/auth');
 const { sendBrandedEmailWithAttachment } = require('../services/emailService');
@@ -35,6 +34,7 @@ async function getPersonalRootFolderId() {
 // 1. שליפת הקבצים של המשתמשת המחוברת בלבד (עם סינון אופציונלי לפי מקצוע)
 router.get('/', auth, async (req, res) => {
   const userId = req.user.id;
+  const db = req.db;
   const { subject } = req.query;
 
   try {
@@ -45,7 +45,7 @@ router.get('/', auth, async (req, res) => {
       where += ` AND subject = $${params.length}`;
     }
 
-    const result = await pool.query(
+    const result = await db.query(
       `SELECT id, subject, file_name, mime_type, size_bytes, created_at
        FROM personal_files ${where}
        ORDER BY created_at DESC`,
@@ -62,6 +62,7 @@ router.get('/', auth, async (req, res) => {
 // 2. העלאת קובץ או כמה קבצים בבת אחת, עם שיוך למקצוע
 router.post('/', auth, upload.array('files', 10), async (req, res) => {
   const userId = req.user.id;
+  const db = req.db;
   const { subject } = req.body;
 
   if (!subject) {
@@ -84,7 +85,7 @@ router.post('/', auth, upload.array('files', 10), async (req, res) => {
       );
 
       // תיקיית המשתמשת נשמרת כהורה נוסף לצורך ארגון ויזואלי בדרייב
-      const row = await pool.query(
+      const row = await db.query(
         `INSERT INTO personal_files
            (user_id, subject, file_name, drive_file_id, drive_folder_id, mime_type, size_bytes)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -108,10 +109,11 @@ router.post('/', auth, upload.array('files', 10), async (req, res) => {
 // 3. הורדת קובץ אישי — מורשה רק לבעלת הקובץ
 router.get('/:id/download', auth, async (req, res) => {
   const userId = req.user.id;
+  const db = req.db;
   const fileId = req.params.id;
 
   try {
-    const result = await pool.query(
+    const result = await db.query(
       'SELECT drive_file_id, file_name, mime_type FROM personal_files WHERE id = $1 AND user_id = $2',
       [fileId, userId]
     );
@@ -148,10 +150,11 @@ router.get('/:id/download', auth, async (req, res) => {
 // הכתובת נלקחת מהמשתמשת המחוברת — אין אפשרות לשלוח לכתובת שרירותית.
 router.post('/:id/send-to-email', auth, async (req, res) => {
   const userId = req.user.id;
+  const db = req.db;
   const fileId = req.params.id;
 
   try {
-    const fileRes = await pool.query(
+    const fileRes = await db.query(
       'SELECT file_name, subject, drive_file_id, mime_type FROM personal_files WHERE id = $1 AND user_id = $2',
       [fileId, userId]
     );
@@ -160,7 +163,7 @@ router.post('/:id/send-to-email', auth, async (req, res) => {
     }
     const file = fileRes.rows[0];
 
-    const userRes = await pool.query(
+    const userRes = await db.query(
       'SELECT full_name, email FROM users WHERE id = $1',
       [userId]
     );
@@ -209,10 +212,11 @@ router.post('/:id/send-to-email', auth, async (req, res) => {
 // 5. מחיקת קובץ אישי — מורשה רק לבעלת הקובץ
 router.delete('/:id', auth, async (req, res) => {
   const userId = req.user.id;
+  const db = req.db;
   const fileId = req.params.id;
 
   try {
-    const result = await pool.query(
+    const result = await db.query(
       'DELETE FROM personal_files WHERE id = $1 AND user_id = $2 RETURNING drive_file_id',
       [fileId, userId]
     );

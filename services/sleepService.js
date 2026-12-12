@@ -7,8 +7,22 @@
 // "לילה לוגי": מי שמסמנת 00:30 בלילה שייכת ללילה שלפני. כל שעה לפני שעת
 // ה-ROLLOVER (ברירת מחדל 04:00) נחשבת ללילה הקודם, כדי שדיווח מאוחר לא יפתח
 // יום חדש עם "שעת שינה" של 00:30 שנראית כאילו נרדמה מוקדם.
+//
+// על איזה מסד עובדים: כל פונקציה שמגיעה לנתונים מקבלת `db` כפרמטר — ולא
+// נופלת חזרה למאגר הכללי. מ-routes/sleep.js מגיע req.db (חיבור הבקשה, שכבר
+// מוגדר על הסכימה של הכיתה שלה), וממסלולי ימות ומהמתזמן מגיע ה-pool במפורש.
+// בפונקציות שמופעלות בלי בקשה של משתמשת אפשר להעביר גם סכימת כיתה מפורשת
+// (`schema`), והשאילתות ייגשו לטבלאות שלה בשמן המלא — למשל
+// class_2.sleep_logs. השם חייב לבוא מהרישום המאומת (services/tenantRegistry.js)
+// ולא מכל מקור אחר.
 
 const pool = require('../data/db');
+
+// "class_2" ⇒ "class_2." , אחרת מחרוזת ריקה. לא משתמשים כאן ב-search_path:
+// המתזמן מקבל חיבור מהמאגר, שאסור לו "לשכוח" את הסכימה בין בקשות.
+function tablePrefix(schema) {
+  return schema ? `${schema}.` : '';
+}
 
 const TIME_ZONE = 'Asia/Jerusalem';
 const ROLLOVER_HOUR = Number(process.env.SLEEP_ROLLOVER_HOUR || 4);
@@ -142,14 +156,14 @@ function resolveStatus(bedtimeMinutes, targetMinutes) {
 //
 // הערוץ הרשמי הוא הקו (source='phone'). 'web' / 'guest' / 'admin' נשמרו
 // בסכמה ובבדיקות, אבל ה-API לא חושף דיווח מהאתר — ראו routes/sleep.js.
-async function markBedtime({ userId, bedtime, source = 'phone', note = null, targetMinutes = null, at = new Date() }) {
+async function markBedtime({ userId, bedtime, source = 'phone', note = null, targetMinutes = null, at = new Date() }, db) {
   const check = validateReport(bedtime);
   if (!check.ok) return { ok: false, error: check.error };
 
   const sleepDate = logicalSleepDate(at);
   const status = resolveStatus(check.minutes, targetMinutes);
 
-  const result = await pool.query(
+  const result = await db.query(
     `INSERT INTO sleep_logs (user_id, sleep_date, bedtime, reported_at, updated_at, source, status, note)
      VALUES ($1, $2, $3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, $4, $5, $6)
      ON CONFLICT (user_id, sleep_date) DO UPDATE
@@ -175,8 +189,8 @@ async function markBedtime({ userId, bedtime, source = 'phone', note = null, tar
 
 // ---------- קריאה ----------
 
-async function getUserSettings(userId) {
-  const result = await pool.query(
+async function getUserSettings(userId, db) {
+  const result = await db.query(
     `SELECT id, full_name, phone_number, sleep_opt_in,
             to_char(sleep_target_time, 'HH24:MI') AS sleep_target_time
        FROM users WHERE id = $1`,
@@ -185,14 +199,14 @@ async function getUserSettings(userId) {
   return result.rows[0] || null;
 }
 
-async function getUserByPhone(phone) {
+async function getUserByPhone(phone, db) {
   if (!phone) return null;
   const normalized = String(phone).replace(/[^\d]/g, '');
   const tail = normalized.slice(-9); // התאמה לפי 9 הספרות האחרונות (מתעלמת מקידומת 0/972)
   if (tail.length < 9) return null;
   // ההשוואה עוברת לספרות האחרונות בלי `%` בהתחלה, כדי שתשרת אינדקס
   // (RIGHT(…,9)) ולא סריקה של כל המשתמשות — הלוגיקה זהה לקודם.
-  const result = await pool.query(
+  const result = await db.query(
     `SELECT id, full_name, phone_number, sleep_opt_in,
             to_char(sleep_target_time, 'HH24:MI') AS sleep_target_time
        FROM users
@@ -224,8 +238,8 @@ function computeStreak(rows, today) {
 }
 
 // סטטיסטיקה אישית: אחרון, ממוצע, רצף, התפלגות שבועית והיסטוריה ל-30 יום.
-async function getUserStats(userId, days = 30) {
-  const result = await pool.query(
+async function getUserStats(userId, days, db) {
+  const result = await db.query(
     `SELECT to_char(sleep_date, 'YYYY-MM-DD') AS sleep_date,
             to_char(bedtime, 'HH24:MI') AS bedtime,
             status, source, reported_at
@@ -280,10 +294,10 @@ function yesterdaySleepDate() {
 
 // סקירה כיתתית פנימית: כמה דיווחו, כמה עמדו ביעד ומי המוקדמת ביותר.
 // משמשת את המייל השבועי (שם אין שמות) — לא נשלחת לדפדפן כמו שהיא.
-async function getOverview(sleepDate = null) {
+async function getOverview(sleepDate, db) {
   const date = sleepDate || yesterdaySleepDate();
 
-  const result = await pool.query(
+  const result = await db.query(
     `SELECT u.id, u.full_name,
             to_char(l.bedtime, 'HH24:MI') AS bedtime,
             l.status, l.source
@@ -342,8 +356,8 @@ function personalRanking(rows, userId) {
 // כל מה שכותרת הלילה מציגה למשתמשת אחת: הדיווח שלה, המקום שלה והמספרים הכלליים.
 // שליפת הדיווח של מתקשרת שאינה ברשימת המבצע (למשל בעלת הרשאה או מישהי
 // שיצאה מהמבצע) — כדי שהקו יגיד לה את מה שכן ידוע, ולא "אין דיווח" סתם.
-async function getLoggedNight(userId, date) {
-  const result = await pool.query(
+async function getLoggedNight(userId, date, db) {
+  const result = await db.query(
     `SELECT to_char(bedtime, 'HH24:MI') AS bedtime, status, source
        FROM sleep_logs
       WHERE user_id = $1 AND sleep_date = $2
@@ -354,9 +368,9 @@ async function getLoggedNight(userId, date) {
 }
 
 // האם המשתמשת נספרת במבצע — רק הן נכנסות למונה המשתתפות ולדירוג.
-async function isParticipant(userId, participantsList) {
+async function isParticipant(userId, participantsList, db) {
   if (participantsList.some((r) => Number(r.id) === Number(userId))) return true;
-  const result = await pool.query(
+  const result = await db.query(
     `SELECT 1 FROM users
       WHERE id = $1 AND is_student = TRUE AND COALESCE(sleep_opt_in, TRUE) = TRUE
       LIMIT 1`,
@@ -365,16 +379,16 @@ async function isParticipant(userId, participantsList) {
   return result.rows.length > 0;
 }
 
-async function getPersonalNight(userId, sleepDate = null) {
+async function getPersonalNight(userId, sleepDate, db) {
   const date = sleepDate || yesterdaySleepDate();
-  const overview = await getOverview(date);
+  const overview = await getOverview(date, db);
 
   let mine = overview.participantsList.find((r) => Number(r.id) === Number(userId)) || null;
   // הדיווח שלה נספר לבדיקה גם אם היא לא נכללת בין המשתתפות,
   // כדי שלא יישבר הנוסח "בלילה האחרון שנרשמת, בשעה ...".
-  if (!mine) mine = await getLoggedNight(userId, date);
+  if (!mine) mine = await getLoggedNight(userId, date, db);
   // הדירוג נחשב רק בין המשתתפות, ובשביל לא-משתתפת — בכלל לא.
-  const ranking = (await isParticipant(userId, overview.participantsList))
+  const ranking = (await isParticipant(userId, overview.participantsList, db))
     ? personalRanking(overview.participantsList, userId)
     : { reported: Boolean(mine?.bedtime), counted: false, rank: null, total: 0, aheadOfMe: 0 };
 
@@ -410,25 +424,26 @@ function sleepDateDaysAgo(days) {
 
 // סיכום שבועי למייל של יום שישי: שבעת הלילות האחרונים מול שבעת הקודמים.
 // בלי שמות ובלי מזהים — רק מספרים, כדי שנשלח לכולן את אותו מייל.
-async function getWeeklyClassSummary(days = 7) {
-  const span = Math.max(1, days);
+async function getWeeklyClassSummary(days, db, schema) {
+  const t = tablePrefix(schema);
+  const span = Math.max(1, days || 7);
   const start = sleepDateDaysAgo(span);           // כולל
   const previousStart = sleepDateDaysAgo(span * 2);
   const previousEnd = sleepDateDaysAgo(span + 1);
 
   const [current, previous] = await Promise.all([
-    pool.query(
+    db.query(
       `SELECT l.sleep_date, l.status, to_char(l.bedtime, 'HH24:MI') AS bedtime
-         FROM sleep_logs l
-         JOIN users u ON u.id = l.user_id
+         FROM ${t}sleep_logs l
+         JOIN ${t}users u ON u.id = l.user_id
         WHERE u.is_student = TRUE AND COALESCE(u.sleep_opt_in, TRUE) = TRUE
           AND l.sleep_date BETWEEN $1 AND $2`,
       [start, sleepDateDaysAgo(1)]
     ),
-    pool.query(
+    db.query(
       `SELECT to_char(l.bedtime, 'HH24:MI') AS bedtime
-         FROM sleep_logs l
-         JOIN users u ON u.id = l.user_id
+         FROM ${t}sleep_logs l
+         JOIN ${t}users u ON u.id = l.user_id
         WHERE u.is_student = TRUE AND COALESCE(u.sleep_opt_in, TRUE) = TRUE
           AND l.sleep_date BETWEEN $1 AND $2`,
       [previousStart, previousEnd]
@@ -484,8 +499,8 @@ function isSleepReminderCandidate(row) {
 
 // עדכון הגדרות הצינתוק של המשתמשת עצמה. שעה ריקה מכובה = כיבוי.
 // מחזיר null אם המשתמשת אינה רשומה, או {enabled, time, error} כשקלט לא תקין.
-async function setSleepReminder(userId, { enabled, time }) {
-  const user = await pool.query(
+async function setSleepReminder(userId, { enabled, time }, db) {
+  const user = await db.query(
     `SELECT id, phone_number, is_student, sleep_opt_in FROM users WHERE id = $1`,
     [userId]
   );
@@ -493,7 +508,7 @@ async function setSleepReminder(userId, { enabled, time }) {
   if (!row) return null;
 
   if (!enabled) {
-    await pool.query(
+    await db.query(
       `UPDATE users SET sleep_reminder_enabled = FALSE WHERE id = $1`,
       [userId]
     );
@@ -506,7 +521,7 @@ async function setSleepReminder(userId, { enabled, time }) {
     return { error: 'צינתוק תזכורת זמין רק למשתתפות המבצע שיש להן מספר טלפון שמור' };
   }
 
-  const saved = await pool.query(
+  const saved = await db.query(
     `UPDATE users
         SET sleep_reminder_enabled = TRUE, sleep_reminder_time = $2::time
       WHERE id = $1
@@ -519,15 +534,17 @@ async function setSleepReminder(userId, { enabled, time }) {
 // מי שאמורה לקבל צינתוק בשעה שנפלה כעת בחלון (מהשעה עד lookback דקות אחורה).
 // החלון ולא השוואה מדויקת: המתזמן רץ כל דקה, אבל הרצה אחת שנתקעה (שגיאה,
 // פריסה מחדש) לא אמורה להפיל את הצינתוק של כל הלילה. היומן מונע כפילות.
-async function getDueSleepReminders(lookbackMinutes = 5) {
+async function getDueSleepReminders(lookbackMinutes, db, schema) {
+  const t = tablePrefix(schema);
+  const lookback = lookbackMinutes || 5;
   const now = toLocalParts(new Date());
   const nowMinutes = now.hour * 60 + now.minute;
-  const result = await pool.query(
+  const result = await db.query(
     `SELECT u.id, u.full_name, u.phone_number,
             to_char(u.sleep_reminder_time, 'HH24:MI') AS reminder_time,
             EXTRACT(HOUR FROM u.sleep_reminder_time)::int * 60
               + EXTRACT(MINUTE FROM u.sleep_reminder_time)::int AS reminder_minutes
-       FROM users u
+       FROM ${t}users u
       WHERE u.is_student = TRUE
         AND COALESCE(u.sleep_opt_in, TRUE) = TRUE
         AND u.sleep_reminder_enabled = TRUE
@@ -539,7 +556,7 @@ async function getDueSleepReminders(lookbackMinutes = 5) {
   // של החיבור למסד (Neon מחזיר UTC) — בדיוק כמו שאר חישובי הזמן בשירות.
   return result.rows.filter((row) => {
     const diff = nowMinutes - Number(row.reminder_minutes);
-    return diff >= 0 && diff < lookbackMinutes;
+    return diff >= 0 && diff < lookback;
   });
 }
 
@@ -552,9 +569,10 @@ function todayLocalDate() {
 // "תפיסת" הצינתוק של היום והשעה: רושמים pending לפני החיוג, כדי שריצה
 // מקבילה (או הפעלה מחדש של השרת) לא תשלח את אותו צינתוק פעמיים.
 // מחזיר false אם כבר נרשם משהו לאותו יום ושעה.
-async function logSleepReminder(userId, reminderTime) {
-  const result = await pool.query(
-    `INSERT INTO sleep_reminder_log (user_id, reminder_date, reminder_time, status)
+async function logSleepReminder(userId, reminderTime, db, schema) {
+  const t = tablePrefix(schema);
+  const result = await db.query(
+    `INSERT INTO ${t}sleep_reminder_log (user_id, reminder_date, reminder_time, status)
      VALUES ($1, $2::date, $3::time, 'pending')
      ON CONFLICT (user_id, reminder_date, reminder_time) DO NOTHING
      RETURNING id`,
@@ -564,9 +582,10 @@ async function logSleepReminder(userId, reminderTime) {
 }
 
 // עדכון תוצאת הצינתוק ש"נתפס" ב-logSleepReminder.
-async function updateSleepReminder(userId, reminderTime, status, detail = null) {
-  await pool.query(
-    `UPDATE sleep_reminder_log
+async function updateSleepReminder(userId, reminderTime, status, detail, db, schema) {
+  const t = tablePrefix(schema);
+  await db.query(
+    `UPDATE ${t}sleep_reminder_log
         SET status = $4, detail = $5, updated_at = CURRENT_TIMESTAMP
       WHERE user_id = $1 AND reminder_date = $2::date AND reminder_time = $3::time
         AND status = 'pending'`,
@@ -575,8 +594,8 @@ async function updateSleepReminder(userId, reminderTime, status, detail = null) 
 }
 
 // הגדרות הצינתוק של המשתמשת — לתצוגה באתר.
-async function getSleepReminder(userId) {
-  const result = await pool.query(
+async function getSleepReminder(userId, db) {
+  const result = await db.query(
     `SELECT COALESCE(sleep_reminder_enabled, FALSE) AS enabled,
             to_char(sleep_reminder_time, 'HH24:MI') AS time
        FROM users WHERE id = $1`,
