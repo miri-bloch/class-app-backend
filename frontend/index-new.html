@@ -193,6 +193,21 @@
             <div class="row-toolbar">
               <span id="assignments-summary" class="tnum"></span>
               <span class="spacer"></span>
+              <select id="assignments-subject-filter" aria-label="סינון מטלות לפי מקצוע">
+                <option value="">כל המקצועות</option>
+              </select>
+              <select id="assignments-sort" aria-label="מיון המטלות">
+                <option value="date_asc">תאריך הגשה — קרוב קודם</option>
+                <option value="date_desc">תאריך הגשה — רחוק קודם</option>
+                <option value="subject_asc">מקצוע — א׳ עד ת׳</option>
+                <option value="subject_desc">מקצוע — ת׳ עד א׳</option>
+                <option value="title_asc">כותרת — א׳ עד ת׳</option>
+                <option value="title_desc">כותרת — ת׳ עד א׳</option>
+                <option value="incomplete_first">לא בוצעו קודם</option>
+                <option value="completed_first">בוצעו קודם</option>
+                <option value="newest_first">נוספו לאחרונה</option>
+              </select>
+              <button id="hide-subject-assignments" class="btn btn-ghost btn-sm" type="button" style="display: none;">הסתירי את כל מטלות המקצוע</button>
               <button id="show-hidden-assignments" class="btn btn-ghost btn-sm" type="button" style="display: none;">הציגי מטלות שהוסרו אצלי</button>
             </div>
 

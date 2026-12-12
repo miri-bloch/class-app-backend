@@ -1,7 +1,6 @@
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
-const pool = require('../db');
 const {
   uploadFileToDrive,
   downloadFileFromDrive,
@@ -62,7 +61,7 @@ const DELETED = 'a.deleted_at IS NOT NULL';
 
 // רושם vanished_at על הסתרות שהגיע מועדן. הרשומה נשארת (הביצוע וההערה
 // נשמרים לסטטיסטיקות), רק המטלה מפסיקה להיות מוצגת למשתמשת.
-async function sweepVanishedNotes(db = pool) {
+async function sweepVanishedNotes(db) {
   await db.query(`
     UPDATE private_notes pn
        SET vanished_at = ${vanishAtExpression('pn')}
@@ -77,7 +76,7 @@ async function sweepVanishedNotes(db = pool) {
 // מוחקת מהמערכת מטלה שנמחקה לכולן, אחרי שכל מי שסימנה אותה כבוצעה
 // כבר לא רואה אותה. משתמשת שלא ביצעה אותה — עדיין רואה אותה, ולכן
 // כל עוד יש לה רשומה שאינה מבוצעת, המטלה נשארת במסד.
-async function removeExpiredAssignments(db = pool) {
+async function removeExpiredAssignments(db) {
   await db.query(`
     DELETE FROM assignments a
      WHERE ${DELETED}
@@ -147,23 +146,20 @@ router.get('/', optionalAuth, async (req, res) => {
   // זהות סמכותית מהטוקן אם קיים (להתאמה אישית), אחרת (לגאסי) מהשאילתא
   const userId = req.user?.id ?? req.query.userId ?? null;
 
-  const client = await pool.connect();
+  // req.db = החיבור של הבקשה, לאחר שכבר נקבעה סכימת הכיתה.
+  // אין כאן BEGIN/COMMIT משלו: הטרנזקציה שייכת ל-middleware.
+  const db = req.db;
   try {
     // נעילת שורות ההערה של המשתמשת מונעת מצב שבו המטלה נמחקת לכולן
     // בדיוק בזמן שהיא רואה אותה — עדיף שיראה אותה פעם נוספת מאשר שיאבד.
-    await client.query('BEGIN');
     if (userId) {
-      await client.query('SELECT 1 FROM private_notes WHERE user_id = $1 FOR UPDATE', [userId]);
+      await db.query('SELECT 1 FROM private_notes WHERE user_id = $1 FOR UPDATE', [userId]);
     }
-    const result = await loadAssignmentsForUser(client, userId);
-    await client.query('COMMIT');
+    const result = await loadAssignmentsForUser(db, userId);
     res.json(result.rows);
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
     console.error(err);
     res.status(500).json({ error: 'שגיאה בשליפת המטלות' });
-  } finally {
-    client.release();
   }
 });
 
@@ -172,8 +168,9 @@ router.post('/', optionalAuth, uploadAttachments, async (req, res) => {
   const { subject, title, description, due_date, difficulty_level } = req.body;
   const files = collectUploadedFiles(req);
 
+  const db = req.db;
   try {
-    const newAssignment = await pool.query(
+    const newAssignment = await db.query(
       `INSERT INTO assignments (subject, title, description, due_date, difficulty_level)
        VALUES ($1, $2, $3, $4, $5) RETURNING *`,
       [subject, title, description, due_date, difficulty_level]
@@ -187,7 +184,7 @@ router.post('/', optionalAuth, uploadAttachments, async (req, res) => {
       const attachmentName = normalizeFilename(file.originalname);
       try {
         const driveData = await uploadFileToDrive({ ...file, originalname: attachmentName });
-        const row = await pool.query(
+        const row = await db.query(
           `INSERT INTO assignment_files
              (assignment_id, original_name, drive_file_id, drive_web_view_link, mime_type)
            VALUES ($1, $2, $3, $4, $5) RETURNING *`,
@@ -202,7 +199,7 @@ router.post('/', optionalAuth, uploadAttachments, async (req, res) => {
     // שמירת הקובץ הראשון בשדות הישנים לתאימות לאחור עם לקוחות קיימים
     const first = savedFiles[0];
     if (first) {
-      await pool.query(
+      await db.query(
         `UPDATE assignments
             SET drive_file_id = $1, drive_web_view_link = $2, attachment_name = $3
           WHERE id = $4`,
@@ -294,10 +291,11 @@ router.post(
       return res.status(400).json({ error: 'לא ניתן להוסיף מטלה שתאריך ההגשה שלה כבר עבר' });
     }
 
-    const client = await pool.connect();
+    // הטרנזקציה והסכימה נקבעו כבר ב-middleware. אם ההעלאה לדרייב
+    // נכשלת — ה-middleware יבטל את כל מה שנכתב בבקשה (ROLLBACK).
+    const db = req.db;
     try {
-      await client.query('BEGIN');
-      const result = await client.query(
+      const result = await db.query(
         `INSERT INTO assignments (subject, title, description, due_date, difficulty_level, as_quick)
          VALUES ($1, $2, NULL, $3, NULL, TRUE)
          RETURNING id, subject, title, due_date`,
@@ -305,13 +303,13 @@ router.post(
       );
       const assignment = result.rows[0];
 
-      // הקובץ המצורף (אם יש) — העלאה לדרייב בתוך העסקה, כדי שמטלה לא
+      // הקובץ המצורף (אם יש) — העלאה לדרייב באותה עסקה, כדי שמטלה לא
       // תיווצר בלי הקבצים שלה אם ההעלאה נכשלה.
       const savedFiles = [];
       for (const file of files) {
         const attachmentName = normalizeFilename(file.originalname);
         const driveData = await uploadFileToDrive({ ...file, originalname: attachmentName });
-        const row = await client.query(
+        const row = await db.query(
           `INSERT INTO assignment_files
              (assignment_id, original_name, drive_file_id, drive_web_view_link, mime_type)
            VALUES ($1, $2, $3, $4, $5) RETURNING *`,
@@ -323,7 +321,7 @@ router.post(
       // שמירת הקובץ הראשון בשדות הישנים לתאימות לאחור
       const first = savedFiles[0];
       if (first) {
-        await client.query(
+        await db.query(
           `UPDATE assignments
               SET drive_file_id = $1, drive_web_view_link = $2, attachment_name = $3
             WHERE id = $4`,
@@ -331,18 +329,14 @@ router.post(
         );
       }
 
-      await client.query('COMMIT');
       res.status(201).json({ ...assignment, files: savedFiles });
     } catch (err) {
-      await client.query('ROLLBACK').catch(() => {});
       console.error(err);
       res.status(500).json({
         error: err.isDriveError
           ? 'לא הצלחתי להעלות את הקובץ — המטלה לא נוספה. נסי שוב בעוד רגע'
           : 'שגיאה בהוספת המטלה'
       });
-    } finally {
-      client.release();
     }
   }
 );
@@ -352,7 +346,7 @@ router.post(
 // (הן מסומנות isDeleted), כי המשתמשת ביקשה שכל הקבצים יישארו נגישים.
 router.get('/files-by-subject', auth, async (req, res) => {
   try {
-    const result = await pool.query(
+    const result = await req.db.query(
       `SELECT a.id AS assignment_id,
               a.subject,
               a.title,
@@ -397,7 +391,7 @@ router.get('/files-by-subject', auth, async (req, res) => {
 // 2ב. שליפת כל הקבצים המצורפים למטלה
 router.get('/:id/files', async (req, res) => {
   try {
-    const result = await pool.query(
+    const result = await req.db.query(
       `SELECT id, original_name, drive_file_id, drive_web_view_link, mime_type
          FROM assignment_files
         WHERE assignment_id = $1
@@ -428,10 +422,9 @@ router.post('/:id/note', optionalAuth, async (req, res) => {
   // $4 = completed, $5 = האם הרשומה הייתה כבר מסומנת כבוצעה
   const wasCompleted = `COALESCE(private_notes.is_completed, FALSE)`;
 
-  const client = await pool.connect();
+  const db = req.db;
   try {
-    await client.query('BEGIN');
-    const result = await client.query(
+    const result = await db.query(
       `INSERT INTO private_notes (user_id, assignment_id, note_text, is_completed, completed_at, hide_until)
        VALUES ($1, $2, $3, $4,
                CASE WHEN $4 THEN NOW() END,
@@ -458,25 +451,21 @@ router.post('/:id/note', optionalAuth, async (req, res) => {
        RETURNING *`,
       [userId, assignmentId, note_text || '', completed]
     );
-    await client.query('COMMIT');
     res.json(result.rows[0]);
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
     // 23503 = הפרת מפתח זר, כלומר המטלה או המשתמשת כבר לא קיימות
     if (err.code === '23503') {
       return res.status(404).json({ error: 'המטלה לא נמצאה' });
     }
     console.error(err);
     res.status(500).json({ error: 'שגיאה בעדכון ההערה האישית' });
-  } finally {
-    client.release();
   }
 });
 
 // 4. חישוב אחוזי ביצוע כיתתיים לכל מטלה
 router.get('/stats/completion', async (req, res) => {
   try {
-    const result = await pool.query(
+    const result = await req.db.query(
       `SELECT a.id, a.subject, a.title,
               -- ביצוע נספר רק בקרב התלמידות הפעילות
               COUNT(pn.id) FILTER (WHERE pn.is_completed = TRUE AND u.is_student = TRUE) as completed_count,
@@ -502,7 +491,7 @@ router.delete('/:id/personal', auth, async (req, res) => {
   const userId = req.user.id;
 
   try {
-    await pool.query(
+    await req.db.query(
       `INSERT INTO private_notes (user_id, assignment_id, note_text, is_completed, is_dismissed)
        VALUES ($1, $2, '', FALSE, TRUE)
        ON CONFLICT (user_id, assignment_id)
@@ -532,7 +521,7 @@ router.post('/:id/personal/restore', auth, async (req, res) => {
   const userId = req.user.id;
 
   try {
-    await pool.query(
+    await req.db.query(
       `UPDATE private_notes
           SET is_dismissed = FALSE,
               is_hidden = FALSE,
@@ -560,24 +549,21 @@ router.post('/:id/toggle-hidden', auth, async (req, res) => {
   const userId = req.user.id;
   const { hidden } = req.body || {};
 
-  const client = await pool.connect();
+  const db = req.db;
   try {
-    await client.query('BEGIN');
     // מבטיחים שהמטלה קיימת לפני שיוצרים רשומה אישית
-    const assignment = await client.query(
+    const assignment = await db.query(
       'SELECT id, deleted_at FROM assignments WHERE id = $1',
       [assignmentId]
     );
     if (assignment.rows.length === 0) {
-      await client.query('ROLLBACK');
       return res.status(404).json({ error: 'המטלה לא נמצאה' });
     }
     if (assignment.rows[0].deleted_at) {
-      await client.query('ROLLBACK');
       return res.status(400).json({ error: 'המטלה נמחקה אצל כולן ולא ניתן לשנות אותה' });
     }
 
-    const current = await client.query(
+    const current = await db.query(
       'SELECT * FROM private_notes WHERE user_id = $1 AND assignment_id = $2 FOR UPDATE',
       [userId, assignmentId]
     );
@@ -588,7 +574,7 @@ router.post('/:id/toggle-hidden', auth, async (req, res) => {
     if (willHide) {
       if (isCompleted) {
         // מטלה שבוצעה: מרגע ההסתרה מחדש מתחילים ספירה חדשה של 48 שעות
-        await client.query(
+        await db.query(
           `INSERT INTO private_notes (user_id, assignment_id, note_text, is_hidden, completed_at, hide_until)
            VALUES ($1, $2, '', TRUE, NOW(), NOW() + INTERVAL '48 hours')
            ON CONFLICT (user_id, assignment_id)
@@ -602,7 +588,7 @@ router.post('/:id/toggle-hidden', auth, async (req, res) => {
         );
       } else {
         // מטלה שלא בוצעה: הסתרה בלי שעון 48 שעות — נשארת מוסתרת עד החזרה
-        await client.query(
+        await db.query(
           `INSERT INTO private_notes (user_id, assignment_id, note_text, is_hidden, is_completed, completed_at, hide_until)
            VALUES ($1, $2, '', TRUE, FALSE, NULL, NULL)
            ON CONFLICT (user_id, assignment_id)
@@ -616,7 +602,7 @@ router.post('/:id/toggle-hidden', auth, async (req, res) => {
       }
     } else {
       if (pn) {
-        await client.query(
+        await db.query(
           `UPDATE private_notes
               SET is_hidden = FALSE,
                   vanished_at = NULL,
@@ -627,14 +613,122 @@ router.post('/:id/toggle-hidden', auth, async (req, res) => {
         );
       }
     }
-    await client.query('COMMIT');
     res.json({ hidden: willHide });
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
     console.error(err);
     res.status(500).json({ error: 'שגיאה בעדכון ההסתרה' });
-  } finally {
-    client.release();
+  }
+});
+
+// 5א4. הסתרה/החזרה של *כל* מטלות המקצוע בבת אחת, כפי שהן מוצגות עכשיו.
+// אותה סמנטיקה בדיוק כמו /:id/toggle-hidden, רק על קבוצה:
+//   • מטלה שבוצעה → נעלמת אחרי 48 שעות
+//   • מטלה שלא בוצעה → נשארת מוסתרת עד החזרה מפורשת
+//
+// השרת אינו בוחר בעצמו מה זו "כל מטלות המקצוע" — הלקוח שולח את רשימת
+// המזהים *שמוצגת לו עכשיו* (assignmentIds). כך ההסתרה הקבוצתית נוגעת רק
+// במה שרואים, ולא במטלות ישנות שכבר הוסתרו מזמן (הן נעלמות מהרשימה
+// ופשוט לא נשלחות). ההחזרה (hidden:false) מקבלת את אותה רשימה.
+//
+// כל מזהה נבדק מול המקצוע הנבחר, כדי שלקוח לא יוכל להסתיר מטלות של
+// מקצוע אחר "במסווה".
+//
+// נתיב סטטי בעל מקטע אחד. כל נתיבי ה-POST שמקדימים אותו הם '/:id/<משהו>'
+// (שני מקטעים), ולכן אין להם סיכוי לבלוע את "hide-subject" כמזהה מטלה.
+router.post('/hide-subject', auth, async (req, res) => {
+  const userId = req.user.id;
+  const { subject, hidden, assignmentIds } = req.body || {};
+  const subjectValue = typeof subject === 'string' ? subject.trim() : '';
+
+  if (!subjectValue) {
+    return res.status(400).json({ error: 'נא לבחור מקצוע' });
+  }
+  if (!Array.isArray(assignmentIds)) {
+    return res.status(400).json({ error: 'נא לבחור מטלות להסתרה' });
+  }
+  // מזהים תקינים בלבד — מסננים לפני שמגיעים ל-SQL
+  const requestedIds = [...new Set(
+    assignmentIds
+      .map((id) => Number(id))
+      .filter((id) => Number.isInteger(id) && id > 0)
+  )];
+  const willHide = Boolean(hidden);
+
+  if (requestedIds.length === 0) {
+    return res.json({ hidden: willHide, affected: 0 });
+  }
+
+  const db = req.db;
+  try {
+    // המזהים הללו, בתנאי שהם באמת של המקצוע הנבחר ולא נמחקו אצל כולן
+    const targets = await db.query(
+      `SELECT a.id
+         FROM assignments a
+        WHERE a.id = ANY($1::int[])
+          AND UPPER(TRIM(a.subject)) = UPPER(TRIM($2))
+          AND a.deleted_at IS NULL`,
+      [requestedIds, subjectValue]
+    );
+
+    if (targets.rows.length === 0) {
+      return res.json({ hidden: willHide, affected: 0 });
+    }
+
+    const ids = targets.rows.map((r) => r.id);
+
+    if (willHide) {
+      // שתי הוספות-קבוציות: בוצעה מקבלת שעון 48 שעות, לא-בוצעה נשארת מוסתרת.
+      // ON CONFLICT מיישם את אותה החלטה גם על רשומה אישית קיימת.
+      await db.query(
+        `INSERT INTO private_notes (user_id, assignment_id, note_text, is_hidden, completed_at, hide_until)
+         SELECT $1, a.id, '', TRUE, NOW(), NOW() + INTERVAL '48 hours'
+           FROM assignments a
+          WHERE a.id = ANY($2::int[])
+            AND EXISTS (SELECT 1 FROM private_notes p
+                         WHERE p.user_id = $1 AND p.assignment_id = a.id AND p.is_completed = TRUE)
+         ON CONFLICT (user_id, assignment_id)
+         DO UPDATE SET
+           is_hidden = TRUE,
+           vanished_at = NULL,
+           completed_at = NOW(),
+           hide_until = NOW() + INTERVAL '48 hours',
+           updated_at = CURRENT_TIMESTAMP`,
+        [userId, ids]
+      );
+
+      // רשומות קיימות ומסומנות-בוצעה כבר טופלו למעלה; כאן נשארות רק
+      // מטלות שאין להן רשומה או שהרשומה שלהן לא בוצעה.
+      await db.query(
+        `INSERT INTO private_notes (user_id, assignment_id, note_text, is_hidden, is_completed, completed_at, hide_until)
+         SELECT $1, a.id, '', TRUE, FALSE, NULL, NULL
+           FROM assignments a
+          WHERE a.id = ANY($2::int[])
+            AND NOT EXISTS (SELECT 1 FROM private_notes p
+                             WHERE p.user_id = $1 AND p.assignment_id = a.id AND p.is_completed = TRUE)
+         ON CONFLICT (user_id, assignment_id)
+         DO UPDATE SET
+           is_hidden = TRUE,
+           vanished_at = NULL,
+           hide_until = NULL,
+           updated_at = CURRENT_TIMESTAMP`,
+        [userId, ids]
+      );
+    } else {
+      await db.query(
+        `UPDATE private_notes
+            SET is_hidden = FALSE,
+                vanished_at = NULL,
+                hide_until = NULL,
+                updated_at = CURRENT_TIMESTAMP
+          WHERE user_id = $1 AND assignment_id = ANY($2::int[])`,
+        [userId, ids]
+      );
+    }
+
+    res.json({ hidden: willHide, affected: ids.length });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'שגיאה בעדכון הסתרת המקצוע' });
   }
 });
 
@@ -644,14 +738,14 @@ router.delete('/:id', async (req, res) => {
   const assignmentId = req.params.id;
 
   try {
-    const result = await pool.query(
+    const result = await req.db.query(
       'UPDATE assignments SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL RETURNING id',
       [assignmentId]
     );
 
     if (result.rows.length === 0) {
       // או שהמטלה לא קיימת, או שכבר נמחקה קודם
-      const exists = await pool.query('SELECT 1 FROM assignments WHERE id = $1', [assignmentId]);
+      const exists = await req.db.query('SELECT 1 FROM assignments WHERE id = $1', [assignmentId]);
       if (exists.rows.length === 0) {
         return res.status(404).json({ error: 'המטלה לא נמצאה' });
       }
@@ -675,7 +769,7 @@ router.post('/:id/send-to-email', auth, async (req, res) => {
   const requestedFileId = req.body?.fileId != null ? Number(req.body.fileId) : null;
 
   try {
-    const result = await pool.query(
+    const result = await req.db.query(
       'SELECT * FROM assignments WHERE id = $1',
       [assignmentId]
     );
@@ -688,7 +782,7 @@ router.post('/:id/send-to-email', auth, async (req, res) => {
       return res.status(400).json({ error: 'המטלה נמחקה אצל כולן ולא ניתן לשלוח אותה' });
     }
 
-    const filesRes = await pool.query(
+    const filesRes = await req.db.query(
       `SELECT id, original_name, drive_file_id, mime_type
          FROM assignment_files
         WHERE assignment_id = $1
@@ -737,8 +831,8 @@ router.post('/:id/send-to-email', auth, async (req, res) => {
       return res.status(400).json({ error: 'למטלה זו אין קובץ מצורף' });
     }
 
-    // מיילה של המשתמשת המחוברת
-    const userRes = await pool.query(
+    // המייל של המשתמשת המחוברת
+    const userRes = await req.db.query(
       'SELECT full_name, email FROM users WHERE id = $1',
       [userId]
     );
@@ -837,10 +931,9 @@ router.put('/:id', auth, uploadAttachments, async (req, res) => {
     }
   }
 
-  const client = await pool.connect();
+  const db = req.db;
   try {
-    await client.query('BEGIN');
-    const updated = await client.query(
+    const updated = await db.query(
       `UPDATE assignments
           SET subject = $2,
               title = $3,
@@ -851,8 +944,7 @@ router.put('/:id', auth, uploadAttachments, async (req, res) => {
       [assignmentId, cleanSubject, cleanTitle, cleanDescription, cleanDate]
     );
     if (updated.rows.length === 0) {
-      await client.query('ROLLBACK');
-      const exists = await client.query('SELECT deleted_at FROM assignments WHERE id = $1', [
+      const exists = await db.query('SELECT deleted_at FROM assignments WHERE id = $1', [
         assignmentId,
       ]);
       if (exists.rows.length === 0) {
@@ -863,7 +955,7 @@ router.put('/:id', auth, uploadAttachments, async (req, res) => {
 
     // מחיקת קבצים שנבחרו (רק כאלה ששייכים למטלה הזו)
     if (fileIdsToRemove.length > 0) {
-      await client.query(
+      await db.query(
         `DELETE FROM assignment_files
           WHERE assignment_id = $1 AND id = ANY($2::int[])`,
         [assignmentId, fileIdsToRemove]
@@ -875,7 +967,7 @@ router.put('/:id', auth, uploadAttachments, async (req, res) => {
     for (const file of files) {
       const attachmentName = normalizeFilename(file.originalname);
       const driveData = await uploadFileToDrive({ ...file, originalname: attachmentName });
-      const row = await client.query(
+      const row = await db.query(
         `INSERT INTO assignment_files
            (assignment_id, original_name, drive_file_id, drive_web_view_link, mime_type)
          VALUES ($1, $2, $3, $4, $5) RETURNING *`,
@@ -885,7 +977,7 @@ router.put('/:id', auth, uploadAttachments, async (req, res) => {
     }
 
     // סנכרון השדות הישנים: הקובץ הראשון שנותר, או ניקוי אם לא נותרו קבצים
-    const remaining = await client.query(
+    const remaining = await db.query(
       `SELECT original_name, drive_file_id, drive_web_view_link
          FROM assignment_files
         WHERE assignment_id = $1
@@ -894,7 +986,7 @@ router.put('/:id', auth, uploadAttachments, async (req, res) => {
       [assignmentId]
     );
     const first = remaining.rows[0] || null;
-    await client.query(
+    await db.query(
       `UPDATE assignments
           SET drive_file_id = $2,
               drive_web_view_link = $3,
@@ -908,17 +1000,13 @@ router.put('/:id', auth, uploadAttachments, async (req, res) => {
       ]
     );
 
-    await client.query('COMMIT');
     res.json({ ...updated.rows[0], files: savedFiles });
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
     console.error(err);
     if (err && err.isDriveError) {
       return res.status(502).json({ error: 'לא הצלחתי להעלות את הקובץ — נסי שוב בעוד רגע' });
     }
     res.status(500).json({ error: 'שגיאה בעריכת המטלה' });
-  } finally {
-    client.release();
   }
 });
 
@@ -932,8 +1020,9 @@ router.delete('/:id/files/:fileId', auth, async (req, res) => {
     return res.status(400).json({ error: 'מזהה קובץ לא תקין' });
   }
 
+  const db = req.db;
   try {
-    const fileRes = await pool.query(
+    const fileRes = await db.query(
       'SELECT * FROM assignment_files WHERE id = $1 AND assignment_id = $2',
       [fileId, assignmentId]
     );
@@ -942,16 +1031,17 @@ router.delete('/:id/files/:fileId', auth, async (req, res) => {
     }
     const file = fileRes.rows[0];
 
-    // הקובץ על הדרייב אינו מוחק את הרשומה במסד אם ההידרדרות נכשלה
+    // רשומת המסד נמחקת בכל מקרה; מחיקה מהדרייב היא "מאמץ נוסף" —
+    // כשל בה נרשם בלוג, אבל הקובץ שהמשתמשת מבטלת לא נשאר תקוע ברשימה.
     try {
       await deleteFileFromDrive(file.drive_file_id);
     } catch (err) {
       console.warn('לא הצלחתי למחוק את הקובץ מהדרייב:', err.message);
     }
 
-    await pool.query('DELETE FROM assignment_files WHERE id = $1', [fileId]);
+    await db.query('DELETE FROM assignment_files WHERE id = $1', [fileId]);
 
-    const remaining = await pool.query(
+    const remaining = await db.query(
       `SELECT original_name, drive_file_id, drive_web_view_link
          FROM assignment_files
         WHERE assignment_id = $1
@@ -960,7 +1050,7 @@ router.delete('/:id/files/:fileId', auth, async (req, res) => {
       [assignmentId]
     );
     const first = remaining.rows[0] || null;
-    await pool.query(
+    await db.query(
       `UPDATE assignments
           SET drive_file_id = $2,
               drive_web_view_link = $3,

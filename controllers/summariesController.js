@@ -1,11 +1,11 @@
-// חיבור למסד הנתונים ושירות העלאת סיכומים ל-Drive.
-const pool = require('../data/db');
+// שכבת הסיכומים. כל שאילתה על req.db — החיבור של הבקשה, שכבר מוגדר
+// על הסכימה של הכיתה שלה (ראו middleware/tenant.js). אין כאן מאגר כללי.
 const { uploadFileToDrive } = require('../services/driveService');
 
 // מחזיר את כל הסיכומים עם שם המשתמשת שהעלתה אותם.
 async function getSummaries(req, res) {
   try {
-    const result = await pool.query(
+    const result = await req.db.query(
       `SELECT s.*, u.full_name as uploader_name
        FROM summaries s
        LEFT JOIN users u ON s.uploaded_by = u.id
@@ -38,7 +38,7 @@ async function uploadSummary(req, res) {
       });
     }
 
-    const newSummary = await pool.query(
+    const newSummary = await req.db.query(
       `INSERT INTO summaries (subject, title, drive_file_id, drive_web_view_link, uploaded_by)
        VALUES ($1, $2, $3, $4, $5) RETURNING *`,
       [subject, title, driveData.id, driveData.webViewLink, uploader_id || null]

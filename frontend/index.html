@@ -157,6 +157,7 @@
         <button class="tab-btn" data-tab="tab-files-by-subject" role="tab">📂 קבצים לפי מקצוע</button>
         <button class="tab-btn" data-tab="tab-files" role="tab">📁 הקבצים שלי</button>
         <button class="tab-btn" data-tab="tab-calendar" role="tab">📅 לוח שנה</button>
+        <button class="tab-btn" data-tab="tab-sleep" role="tab">🌙 מבצע שינה</button>
       </nav>
 
       <!-- כרטיסייה: מטלות וביצוע (כולל סטטיסטיקות) -->
@@ -168,7 +169,24 @@
           <h2>📚 מטלות ושיעורי בית</h2>
           <div class="assignments-toolbar">
             <span id="assignments-summary" class="assignments-summary"></span>
-            <button id="show-hidden-assignments" class="text-action" type="button" style="display: none;">הציגי מטלות שהוסרו אצלי</button>
+            <div class="assignments-toolbar-actions">
+              <select id="assignments-subject-filter" class="assignments-subject-filter" aria-label="סינון מטלות לפי מקצוע">
+                <option value="">כל המקצועות</option>
+              </select>
+              <select id="assignments-sort" class="assignments-sort" aria-label="מיון המטלות">
+                <option value="date_asc">תאריך הגשה — קרוב קודם</option>
+                <option value="date_desc">תאריך הגשה — רחוק קודם</option>
+                <option value="subject_asc">מקצוע — א׳ עד ת׳</option>
+                <option value="subject_desc">מקצוע — ת׳ עד א׳</option>
+                <option value="title_asc">כותרת — א׳ עד ת׳</option>
+                <option value="title_desc">כותרת — ת׳ עד א׳</option>
+                <option value="incomplete_first">לא בוצעו קודם</option>
+                <option value="completed_first">בוצעו קודם</option>
+                <option value="newest_first">נוספו לאחרונה</option>
+              </select>
+              <button id="hide-subject-assignments" class="text-action" type="button" style="display: none;">הסתירי את כל מטלות המקצוע</button>
+              <button id="show-hidden-assignments" class="text-action" type="button" style="display: none;">הציגי מטלות שהוסרו אצלי</button>
+            </div>
           </div>
           <div id="assignments-list" class="assignments-grid assignment-list"></div>
 

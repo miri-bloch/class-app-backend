@@ -500,6 +500,26 @@ input:focus, textarea:focus {
   font-size: 0.82rem;
 }
 
+/* אזור פעולות המטלות: סינון מקצוע + הסתרה קבוצתית + הצגת המוסתרות.
+   flex-wrap — במסך צר השליטה יורדת לשורה משל עצמה בלי לשבור את הבורר. */
+.assignments-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+/* עוקף את ברירת המחדל הגלובלית select{width:100%} — כאן רוצים רוחב תוכן */
+.assignments-toolbar .assignments-subject-filter,
+.assignments-toolbar .assignments-sort {
+  width: auto;
+  min-width: 150px;
+  max-width: 220px;
+  padding: 6px 10px;
+  font-size: 0.82rem;
+}
+
 .text-action {
   border: 0;
   background: transparent;
@@ -539,6 +559,14 @@ input:focus, textarea:focus {
 
 .add-assignment-panel form {
   margin-top: 16px;
+}
+
+/* כותרת "הוסיפי מטלה חדשה" — קיימת ב-HTML ולא הייתה מעוצבת */
+.add-assignment-heading {
+  margin: 0 0 12px;
+  color: var(--text-main);
+  font-size: 0.95rem;
+  font-weight: 700;
 }
 
 .add-assignment-fields {
