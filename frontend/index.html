@@ -52,6 +52,10 @@
       <section id="login-section" class="glass-card" style="width: 100%; max-width: 450px; margin: 0 auto;">
         <h2>התחברות למערכת</h2>
         <form id="login-form">
+          <!-- מוצג רק כשיש יותר מכיתה אחת (נבדק מול /api/auth/public-classes) -->
+          <div class="input-group" data-class-select-group style="display: none;">
+            <select id="login-class" aria-label="בחירת כיתה" required></select>
+          </div>
           <div class="input-group">
             <input type="email" id="email" placeholder="דואר אלקטרוני" required>
           </div>
@@ -111,6 +115,10 @@
       <section id="register-section" class="glass-card" style="width: 100%; max-width: 450px; margin: 0 auto; display: none;">
         <h2>הרשמה למערכת</h2>
         <form id="register-form">
+          <!-- מוצג רק כשיש יותר מכיתה אחת — הכיתה שאליה המשתמשת נרשמת -->
+          <div class="input-group" data-class-select-group style="display: none;">
+            <select id="register-class" aria-label="בחירת כיתה" required></select>
+          </div>
           <div class="input-group">
             <input type="text" id="reg-name" placeholder="שם מלא" required>
           </div>

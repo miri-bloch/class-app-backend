@@ -9,118 +9,17 @@ const { Pool } = require('pg');
 
 const BACKUP_FILE = path.join(__dirname, '..', 'database-backup-full.json');
 
-// סכמת הטבלאות (תואמת בדיוק למבנה המקורי של הפרויקט)
-const schemaSql = `
-CREATE TABLE IF NOT EXISTS users (
-  id SERIAL PRIMARY KEY,
-  full_name VARCHAR(100) NOT NULL,
-  email VARCHAR(150) UNIQUE NOT NULL,
-  password_hash VARCHAR(255) NOT NULL,
-  email_notifications BOOLEAN DEFAULT TRUE,
-  notification_time TIME DEFAULT '20:00',
-  is_student BOOLEAN DEFAULT FALSE,
-  last_seen TIMESTAMP,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
+// סכמת הטבלאות.
+//
+// כאן היה בעבר נוסח DDL שלישי משל עצמו — 12 טבלאות בלבד. היו חסרים בו
+// oauth_states, personal_files, feedback_reports, assignment_files,
+// notice_files, sleep_logs ו-sleep_phone_calls, כלומר הוא *לא היה מסוגל*
+// לשחזר את האפליקציה במלואה. מעכשיו הסכימה מגיעה מהמקור היחיד:
+// database/schema.js.
+const { bootstrapSchema } = require('./schema');
 
-CREATE TABLE IF NOT EXISTS assignments (
-  id SERIAL PRIMARY KEY,
-  subject VARCHAR(100) NOT NULL,
-  title VARCHAR(200) NOT NULL,
-  description TEXT,
-  due_date DATE NOT NULL,
-  difficulty_level INT CHECK (difficulty_level BETWEEN 1 AND 5),
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  drive_file_id VARCHAR(255),
-  drive_web_view_link TEXT,
-  attachment_name VARCHAR(255),
-  as_quick BOOLEAN DEFAULT FALSE,
-  deleted_at TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS private_notes (
-  id SERIAL PRIMARY KEY,
-  user_id INT REFERENCES users(id) ON DELETE CASCADE,
-  assignment_id INT REFERENCES assignments(id) ON DELETE CASCADE,
-  note_text TEXT,
-  is_completed BOOLEAN DEFAULT FALSE,
-  is_hidden BOOLEAN DEFAULT FALSE,
-  is_dismissed BOOLEAN DEFAULT FALSE,
-  completed_at TIMESTAMP,
-  vanished_at TIMESTAMP,
-  hide_until TIMESTAMP,
-  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE(user_id, assignment_id)
-);
-
--- הסרה אישית של מטלה: המשתמשת מורידה אותה מהרשימה שלה בלבד
-ALTER TABLE private_notes ADD COLUMN IF NOT EXISTS is_hidden BOOLEAN DEFAULT FALSE;
-
-CREATE TABLE IF NOT EXISTS milk_duty (
-  id SERIAL PRIMARY KEY,
-  user_id INT REFERENCES users(id) ON DELETE CASCADE,
-  duty_date DATE NOT NULL,
-  is_completed BOOLEAN DEFAULT FALSE,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS milk_rotation (
-  id SERIAL PRIMARY KEY,
-  user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  position INT NOT NULL,
-  is_current BOOLEAN DEFAULT FALSE,
-  UNIQUE(user_id),
-  UNIQUE(position)
-);
-
-CREATE TABLE IF NOT EXISTS notice_board (
-  id SERIAL PRIMARY KEY,
-  author_id INT REFERENCES users(id) ON DELETE SET NULL,
-  title VARCHAR(200) NOT NULL,
-  content TEXT NOT NULL,
-  is_important BOOLEAN DEFAULT FALSE,
-  drive_file_id VARCHAR(255),
-  drive_web_view_link TEXT,
-  attachment_name VARCHAR(255),
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS summaries (
-  id SERIAL PRIMARY KEY,
-  subject VARCHAR(100) NOT NULL,
-  title VARCHAR(200) NOT NULL,
-  drive_file_id VARCHAR(255) NOT NULL,
-  drive_web_view_link TEXT NOT NULL,
-  uploaded_by INT REFERENCES users(id) ON DELETE SET NULL,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS shared_events (
-  id SERIAL PRIMARY KEY,
-  title VARCHAR(200) NOT NULL,
-  event_date DATE NOT NULL,
-  user_id INT REFERENCES users(id) ON DELETE CASCADE,
-  created_by_name VARCHAR(100) DEFAULT 'משתמשת',
-  confirm_count INT DEFAULT 1,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE TABLE IF NOT EXISTS event_confirmations (
-  event_id INT REFERENCES shared_events(id) ON DELETE CASCADE,
-  user_id INT REFERENCES users(id) ON DELETE CASCADE,
-  PRIMARY KEY (event_id, user_id)
-);
-
-CREATE TABLE IF NOT EXISTS personal_events (
-  id SERIAL PRIMARY KEY,
-  title VARCHAR(200) NOT NULL,
-  event_date DATE NOT NULL,
-  user_id INT REFERENCES users(id) ON DELETE CASCADE,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE INDEX IF NOT EXISTS idx_personal_events_user_date ON personal_events(user_id, event_date);
-`;
+// הסכימה שאליה יוצרו הטבלאות. ברירת מחדל public — אותו מסד קיים.
+const TARGET_SCHEMA = process.env.RESTORE_SCHEMA || 'public';
 
 async function main() {
   const targetUrl = process.argv[2] || process.env.DATABASE_URL;
@@ -142,29 +41,120 @@ async function main() {
     await pool.query('SELECT 1');
 
     console.log('יוצר טבלאות...');
-    await pool.query(schemaSql);
+    // DDL על חיבור אחד בתוך טרנזקציה — כדי ש-CREATE SCHEMA וכל הטבלאות
+    // שאחריו ייפלו יחד או לא ייפלו בכלל.
+    const ddlClient = await pool.connect();
+    try {
+      await ddlClient.query('BEGIN');
+      await bootstrapSchema(ddlClient, TARGET_SCHEMA);
+      await ddlClient.query('COMMIT');
+      console.log(`הסכימה "${TARGET_SCHEMA}" מוכנה`);
+    } catch (err) {
+      await ddlClient.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      ddlClient.release();
+    }
 
-    // מחדיר את כל הנתונים לפי סדר שהמפתחות הזרים מאפשרים
-    const order = ['users', 'assignments', 'private_notes', 'milk_duty', 'milk_rotation', 'notice_board', 'summaries', 'shared_events', 'event_confirmations', 'personal_events'];
+    // מחדיר את כל הנתונים לפי סדר שהמפתחות הזרים מאפשרים.
+    // הרשימה חייבת לכסות *כל* טבלה שבגיבוי — טבלה שנשמטת כאן פשוט
+    // לא משוחזרת, בלי אף שגיאה, וזו הדרך השקטה לאבד נתונים.
+    const order = [
+      'users',
+      'assignments',
+      'private_notes',
+      'milk_duty',
+      'milk_rotation',
+      'notice_board',
+      'summaries',
+      'shared_events',
+      'event_confirmations',
+      'personal_events',
+      'personal_files',
+      'assignment_files',
+      'notice_files',
+      'feedback_reports',
+      'oauth_states',
+      'sleep_logs',
+      'sleep_phone_calls',
+      'class_settings',
+    ];
 
-    for (const table of order) {
-      const rows = backup.tables[table] || [];
-      if (rows.length === 0) {
-        console.log(`- ${table}: אין שורות לדלג`);
-        continue;
+    // הייבוא עצמו רץ על חיבור *אחד* שמוגדר עליו search_path של סכימת היעד.
+    //
+    // למה זה קריטי: כאן היה קודם pool.query(). ה-SET LOCAL של ה-DDL בוטל
+    // ב-COMMIT, ולכן ההוספות היו נוחתות לפי ברירת המחדל — public. הבדל שאינו
+    // מורגש בשחזור ל-public, אבל RESTORE_SCHEMA=class_2 היה מחדיר את *כל*
+    // הגיבוי לתוך public בלי שום שגיאה ובלי שום סימן. בדיוק הנפילה השקטה
+    // שכל שאר הפרויקט בנוי להימנע ממנה.
+    const insertClient = await pool.connect();
+    try {
+      await insertClient.query('BEGIN');
+      await insertClient.query(`SET LOCAL search_path TO ${TARGET_SCHEMA}, public`);
+
+      for (const table of order) {
+        const rows = backup.tables[table] || [];
+        if (rows.length === 0) {
+          console.log(`- ${table}: אין שורות לדלג`);
+          continue;
+        }
+        const cols = Object.keys(rows[0]);
+        const colList = cols.join(', ');
+        for (const row of rows) {
+          const placeholders = cols.map((_, i) => `$${i + 1}`).join(', ');
+          const values = cols.map(c => row[c]);
+          // null ב-JSON הפך ל-null תקין; התאריכים בתבנית כולם תקינים.
+          await insertClient.query(
+            `INSERT INTO ${table} (${colList}) VALUES (${placeholders}) ON CONFLICT DO NOTHING`,
+            values
+          );
+        }
+        console.log(`- ${table}: ${rows.length} שורות יובאו`);
       }
-      const cols = Object.keys(rows[0]);
-      const colList = cols.join(', ');
-      for (const row of rows) {
-        const placeholders = cols.map((_, i) => `$${i + 1}`).join(', ');
-        const values = cols.map(c => row[c]);
-        // null ב-JSON הפך ל-null תקין; התאריכים בתבנית כולם תקינים.
-        await pool.query(
-          `INSERT INTO ${table} (${colList}) VALUES (${placeholders}) ON CONFLICT DO NOTHING`,
-          values
+
+      // הרצפים אחרי הייבוא. ההוספות נכתבו עם id מפורש, ו-SERIAL *אינו*
+      // מתקדם כשמספקים id בעצמך — כלומר הרצף נשאר על 1 וההוספה הראשונה
+      // של האפליקציה תתנגש במפתח קיים. setval סוגר את זה.
+      //
+      // איך מזהים אילו טבלאות בכלל רלוונטיות: לפי התלות בקטלוג, ולא לפי שם.
+      // כל טבלה סריאלית מחזיקה רצף בבעלותה (pg_depend deptype 'a'). טבלאות
+      // בלי id — event_confirmations (מפתח ראשי מורכב), class_settings
+      // (מפתח ראשי key), oauth_states — פשוט אינן ברשימה, ואין צורך לחרוג
+      // מהן. ניסיון לקרוא להן MAX(id) היה מפיל את השחזור בסופו, אחרי שכל
+      // הנתונים כבר יובאו.
+      //
+      // למה בלולאת node ולא ב-DO block: pg_get_serial_sequence, setval
+      // ו-format דורשים שמות כ*מחרוזת מפורשת*. עם פרמטר קשירה ($1) הם
+      // זורקים "column id does not exist" לפני שהפונקציה בכלל רצה.
+      // כאן שם הטבלה והרצף מגיעים מהקטלוג — כלומר מהמסד עצמו, לא מקלט.
+      const serialTables = await insertClient.query(
+        `SELECT c.relname AS tbl, s.relname AS seq
+           FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           JOIN pg_depend d ON d.refobjid = c.oid AND d.deptype = 'a'
+           JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S'
+          WHERE n.nspname = $1 AND c.relkind = 'r'
+          ORDER BY c.relname`,
+        [TARGET_SCHEMA]
+      );
+
+      for (const { tbl, seq } of serialTables.rows) {
+        // tbl ו-seq הוחזרו מקטלוג pg עבור הסכימה הזו — מזהים של המסד עצמו.
+        await insertClient.query(
+          `SELECT setval(
+             '${TARGET_SCHEMA}.${seq}',
+             COALESCE((SELECT MAX(id) FROM ${tbl}), 0) + 1,
+             false)`
         );
       }
-      console.log(`- ${table}: ${rows.length} שורות יובאו`);
+      console.log(`- הרצפים עודכנו לפי MAX(id) (${serialTables.rowCount} טבלאות)`);
+
+      await insertClient.query('COMMIT');
+    } catch (err) {
+      await insertClient.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      insertClient.release();
     }
 
     console.log('\n✅ השחזור הושלם בהצלחה!');
