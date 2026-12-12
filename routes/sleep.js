@@ -14,6 +14,9 @@ const router = express.Router();
 const { auth } = require('../middleware/auth');
 const sleepService = require('../services/sleepService');
 const yemotOutbound = require('../services/yemotOutbound');
+// החיבור הכללי משמש כאן רק בקו הטלפון (ימות): הוא עובר ב-middleware
+// הניתוב אבל אינו תופס חיבור, וכל בקשה שלו רצה על class_1 (ר'
+// middleware/tenant.js). כל נתיב של משתמשת מחוברת עובד על req.db בלבד.
 const pool = require('../data/db');
 
 const clientIp = (req) => req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip || 'unknown';
