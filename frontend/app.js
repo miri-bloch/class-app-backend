@@ -829,7 +829,9 @@ window.loadSleep = async function loadSleep() {
       <section class="card sleep-phone-card">
         <h3 class="card-title">הדיווח מתבצע בקו הטלפון</h3>
         <ol class="sleep-phone-steps">
-          <li>מתקשרים למספר הקו של הכיתה.</li>
+          <li>מתקשרים למספר הקו של הכיתה:
+            <a class="sleep-line-number" href="tel:+972772221375" dir="ltr">077-222-1375</a>
+          </li>
           <li>מקישים את שעת השינה בארבע ספרות — למשל 2130 עבור 21:30.</li>
           <li>מאשרים ומסיימים את השיחה. הדיווח עולה לאתר אוטומטית.</li>
         </ol>

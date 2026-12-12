@@ -1586,6 +1586,18 @@ body.has-open-overlay .float-stack {
 
 .sleep-phone-steps { margin: 6px 0 0; padding-inline-start: 1.2rem; color: var(--text-muted); font-size: 0.88rem; }
 .sleep-phone-steps li { margin: 4px 0; }
+/* מספר הקו — מוצג כמספר טלפון לחיץ. dir=ltr כדי שהספרות והווי לא ייתהפכו. */
+.sleep-line-number {
+  display: inline-block;
+  margin-inline-start: 4px;
+  color: var(--neon-cyan);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-decoration: none;
+  border-bottom: 1px dashed currentColor;
+}
+.sleep-line-number:hover,
+.sleep-line-number:focus-visible { color: var(--neon-purple); }
 
 /* גרף עמודות ל-14 לילות */
 .sleep-bars {
