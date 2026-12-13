@@ -700,7 +700,7 @@ async function handleYemot(req, res) {
       bedtime: digits,
       source: 'phone',
       targetMinutes: sleepService.bedtimeToMinutes(user.sleep_target_time),
-    });
+    }, pool);
 
     let response;
     if (!result.ok) {
@@ -758,7 +758,7 @@ async function handleAutoReport(req, res, callId, phone, pressedDigit, diagParam
     bedtime,
     source: 'phone',
     targetMinutes: sleepService.bedtimeToMinutes(user.sleep_target_time),
-  });
+  }, pool);
 
   // טקסט ב-t- חייב להיות בלי נקודה ובלי מקף (פורמט ימות)
   let response;

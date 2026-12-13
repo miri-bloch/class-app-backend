@@ -7,7 +7,9 @@ const initScheduler = require('./services/scheduler');
 const tenantRegistry = require('./services/tenantRegistry');
 const { startPoolWarmup } = require('./services/sleepService');
 const { bootstrapSchema } = require('./database/schema');
-const { tenantAttach } = require('./middleware/tenant');
+// השם המיוצא הוא attachTenant. ייבוא של שם שאינו קיים לא נופל כאן אלא
+// מחזיר undefined, ולכן הטעות מתגלה רק ב-app.use() למטה — בעליית השרת.
+const { attachTenant } = require('./middleware/tenant');
 dotenv.config();
 
 const app = express();
@@ -22,9 +24,9 @@ app.use(express.json({ limit: '8mb' }));
 // בלי זה קו השינה היה מקבל בקשה עם גוף ריק ומאבד את הספרות/מזהה השיחה.
 app.use(express.urlencoded({ extended: false, limit: '64kb' }));
 
-// הקבצים הסטטיים וה-index יושבים לפני tenantAttach בכוונה — הם לא נוגעים
+// הקבצים הסטטיים וה-index יושבים לפני attachTenant בכוונה — הם לא נוגעים
 // במסד, ואין טעם לתפוס להם חיבור מהמאגר. (הם חייבים להיות *לפניו* בפועל:
-// tenantAttach דורש טוקן/כיתה מכל נתיב לא-ציבורי ומחזיר 400 לעמודים.)
+// attachTenant דורש טוקן/כיתה מכל נתיב לא-ציבורי ומחזיר 400 לעמודים.)
 
 // הגדרת תיקיית ה-frontend כתיקייה סטטית
 app.use(express.static(path.join(__dirname, 'frontend')));
@@ -45,7 +47,10 @@ app.get('/admin', (req, res) => {
 // ניתוב לפי כיתה — מקום אחד לכל בקשה: הבוחר את הסכימה, פותח עבורה
 // טרנזקציה ושם את החיבור שלה על req.db. חייב להיות אחרי קריאת הגוף
 // (יש נתיבים שמבקשים כיתה בגוף) ולפני כל ראוט של API.
-app.use(tenantAttach());
+const attachTenantMw = attachTenant;
+console.log('DEBUG attachTenantMw:', typeof attachTenantMw, 'attachTenant:', typeof attachTenant);
+app.use((req, res, next) => { console.log('mw reached'); next(); });
+app.use(attachTenantMw());
 
 // שליחת מייל דרך Brevo — מיוצגת במקום אחד בלבד: services/emailService.js
 // (כאן רק עטיפה דקה עבור מסלולים שניגשים דרך req.app.locals.sendEmail)

@@ -31,6 +31,12 @@ CREATE TABLE IF NOT EXISTS app_meta.classes (
 -- שדרוג מסד שנוצר לפני הוספת עמודת הדומיין
 ALTER TABLE app_meta.classes ADD COLUMN IF NOT EXISTS domain TEXT;
 
+-- בעלת הכיתה: הגישה היחידה לכניסה הראשונה שלה היא המייל הזה, ולכן הוא
+-- נשמר על הכיתה עצמה. ADD COLUMN IF NOT EXISTS — אידמפוטנטי, בטוח להרצה
+-- חוזרת, ולא נוגע בנתונים קיימים.
+ALTER TABLE app_meta.classes ADD COLUMN IF NOT EXISTS owner_email TEXT;
+ALTER TABLE app_meta.classes ADD COLUMN IF NOT EXISTS owner_name TEXT;
+
 -- לכל דומיין כיתה אחת בלבד. שני אינדקסים: הערך המלא, והערך בלי הפתיחית
 -- www. — כדי ש-www.example.com ו-example.com ייחשבו אותו דומיין.
 -- ה-UNIQUE מונע מצב שבו כתובת שייכת לשתי כיתות, שאז הבחירה הייתה
@@ -62,7 +68,7 @@ async function listClasses(clientOrPool = pool, { activeOnly = false } = {}) {
   const where = activeOnly ? 'WHERE is_active = TRUE' : '';
   const result = await clientOrPool.query(
     `SELECT id, slug, display_name, schema_name, domain, drive_folder_id,
-            email_sender_name, is_active, created_at
+            email_sender_name, owner_email, owner_name, is_active, created_at
        FROM app_meta.classes
        ${where}
       ORDER BY id ASC`

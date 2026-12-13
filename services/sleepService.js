@@ -720,6 +720,9 @@ module.exports = {
   currentTimeDigits,
   comparableMinutes,
   logicalSleepDate,
+  // גם קורא חיצוני (services/scheduler.js) צריך את התאריך הלוגי כדי למנוע
+  // צינתוק כפול באותו יום.
+  todayLocalDate,
   validateReport,
   resolveStatus,
   markBedtime,

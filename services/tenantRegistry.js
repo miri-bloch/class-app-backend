@@ -53,6 +53,10 @@ function toRecord(row) {
     domain: row.domain ? bareDomain(row.domain) : null,
     driveFolderId: row.drive_folder_id || null,
     emailSenderName: row.email_sender_name || null,
+    // בעלת הכיתה — מייל וכתבו. משווים תמיד באותיות קטנות, כמו בכל מקום
+    // אחר שמשווה מייל במערכת.
+    ownerEmail: row.owner_email ? String(row.owner_email).trim().toLowerCase() : null,
+    ownerName: row.owner_name || null,
   };
 }
 
