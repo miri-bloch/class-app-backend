@@ -47,7 +47,11 @@ app.get('/admin', (req, res) => {
 // ניתוב לפי כיתה — מקום אחד לכל בקשה: הבוחר את הסכימה, פותח עבורה
 // טרנזקציה ושם את החיבור שלה על req.db. חייב להיות אחרי קריאת הגוף
 // (יש נתיבים שמבקשים כיתה בגוף) ולפני כל ראוט של API.
-app.use(attachTenant());
+//
+// מעבירים את הפונקציה עצמה, בלי קריאה. attachTenant הוא ה-middleware
+// (req, res, next) ולא מפעל שמחזיר middleware — attachTenant() מחזיר
+// undefined, ו-express נופל בעלייה עם "app.use() requires a middleware function".
+app.use(attachTenant);
 
 // שליחת מייל דרך Brevo — מיוצגת במקום אחד בלבד: services/emailService.js
 // (כאן רק עטיפה דקה עבור מסלולים שניגשים דרך req.app.locals.sendEmail)
