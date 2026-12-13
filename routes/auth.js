@@ -204,30 +204,59 @@ router.post('/login', async (req, res) => {
     let user = found.rows[0] || null;
 
     if (!user) {
-      // בכיתה אין עדיין משתמשת אחת בכלל — רק הבעלים נכנס אליה לראשונה.
+      // הבעלת נכנסת לראשונה לכיתה חדשה, בשתי דרכים:
+      //   • הכיתה ריקה לגמרי — נוצר לה חשבון חדש;
+      //   • בכיתה יש רק את החשבון של הבעלת עצמה (למשל נוצר בגוגל) —
+      //     אבל המייל הזה אינו רשום, ולכן המייל בטופס שונה משל הבעלת.
       const usersCount = await pool.query(
-        `SELECT COUNT(*)::int AS n FROM ${tenant.schemaName}.users`
+        `SELECT COUNT(*)::int AS n,
+                COUNT(*) FILTER (WHERE LOWER(email) = $1)::int AS owner_rows
+           FROM ${tenant.schemaName}.users`,
+        [tenant.ownerEmail || '']
       );
-      const emptyClass = usersCount.rows[0].n === 0;
-      if (!emptyClass || !tenant.ownerEmail || tenant.ownerEmail !== email) {
+      const totalUsers = usersCount.rows[0].n;
+      const ownerRows = usersCount.rows[0].owner_rows;
+      const ownerOnly = totalUsers === ownerRows && ownerRows > 0;
+      const emptyClass = totalUsers === 0;
+      if ((!emptyClass && !ownerOnly) || !tenant.ownerEmail || tenant.ownerEmail !== email) {
         return res.status(400).json({ error: 'שם משתמש או סיסמה שגויים' });
       }
       if (String(password || '').length < 4) {
         return res.status(400).json({ error: 'נא לבחור סיסמה של 4 תווים לפחות' });
       }
-      // שם התצוגה של הבעלים — מן המשתנה התואם של הכיתה, כי בטופס הכניסה
-      // אין שדה שם. אפשר לשנותו אחר כך דרך ההגדרות.
-      if (!tenant.ownerName) {
-        return res.status(400).json({ error: 'חסר שם לחשבון הבעלים של הכיתה — יש להגדירו בשרת' });
-      }
       const hashedPassword = await hashPassword(password);
-      const created = await pool.query(
-        `INSERT INTO ${tenant.schemaName}.users (full_name, email, password_hash)
-         VALUES ($1, $2, $3)
-         RETURNING id, full_name, email, password_hash, google_id, is_student`,
-        [tenant.ownerName, email, hashedPassword]
-      );
-      user = created.rows[0];
+
+      if (ownerOnly) {
+        // הבעלת קיימת עם חשבון אחר במייל אחר — לא מנסים לפתוח "חשבון שלה"
+        // בלי לדעת שהוא שלה. הדלת פתוחה רק אם היא בחרה את המייל הזה
+        // לחשבון שלה, דרך owner_email (שם הבעלים מוגדר בשרת).
+        if (ownerRows > 0 && totalUsers > 1) {
+          return res.status(403).json({ error: 'כבר קיים חשבון בעלת הכיתה — יש להתחבר איתו' });
+        }
+        if (!tenant.ownerName) {
+          return res.status(400).json({ error: 'חסר שם לחשבון הבעלים של הכיתה — יש להגדירו בשרת' });
+        }
+        const created = await pool.query(
+          `INSERT INTO ${tenant.schemaName}.users (full_name, email, password_hash, is_student)
+           VALUES ($1, $2, $3, FALSE)
+           RETURNING id, full_name, email, password_hash, google_id, is_student`,
+          [tenant.ownerName, email, hashedPassword]
+        );
+        user = created.rows[0];
+      } else {
+        // שם התצוגה של הבעלים — מן המשתנה התואם של הכיתה, כי בטופס הכניסה
+        // אין שדה שם. אפשר לשנותו אחר כך דרך ההגדרות.
+        if (!tenant.ownerName) {
+          return res.status(400).json({ error: 'חסר שם לחשבון הבעלים של הכיתה — יש להגדירו בשרת' });
+        }
+        const created = await pool.query(
+          `INSERT INTO ${tenant.schemaName}.users (full_name, email, password_hash)
+           VALUES ($1, $2, $3)
+           RETURNING id, full_name, email, password_hash, google_id, is_student`,
+          [tenant.ownerName, email, hashedPassword]
+        );
+        user = created.rows[0];
+      }
     } else {
       const ok = await comparePassword(password, user.password_hash);
       if (!ok) {
@@ -381,6 +410,9 @@ router.get('/google/callback', async (req, res) => {
     const tenant = chosenTenant;
 
     // הסכימה נכתבת במלואה ולא נסמכת על search_path של הבקשה.
+    // UPDATE ולא INSERT ... ON CONFLICT: הכתיבה היחידה כאן היא חידוש
+    // last_seen. השם הקיים לא נדרס, וגם לא מזהה גוגל — חשבון שהבעלת
+    // פתחה בסיסמה נשאר שלה גם כשנכנסת בגוגל.
     let result = await pool.query(
       `UPDATE ${tenant.schemaName}.users
           SET last_seen = CURRENT_TIMESTAMP

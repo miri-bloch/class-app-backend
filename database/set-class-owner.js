@@ -5,14 +5,19 @@
 // של הכיתה, ולכן הכניסה הראשונה של הבעלת נוצרת עם השם הנכון — במקום
 // שההרשמה תעצור על "חסר שם לחשבון הבעלים".
 //
-// --clear-users מוחק את המשתמשות של הכיתה, ורק אם ספירתן אינה עולה על
-// --max-users.
-// כך אפשר "לנקות" חשבון זמני שנוצר בטעות בכיתה חדשה, בלי לסכן כיתה
-// שרק החלה להתמלא. הטבלאות העסקיות של הכיתה חייבות להיות ריקות אף הן.
+// --clear-users מוחק את המשתמשות של הכיתה — פרט לבעלת עצמה (לפי
+// --keep-user-id). ורק אם ספירתן אינה עולה על --max-users.
+//
+// למה להשאיר את הבעלת: הכניסה הראשונה של הבעלת נפתחת רק כשהכיתה ריקה
+// לגמרי. אם לבעלת כבר יש חשבון שנוצר בעבר (למשל דרך גוגל), ומנקים את
+// הכיתה כדי לאפשר "כניסה ראשונה", מוחקים בדיוק את החשבון הזה — ואז
+// הדלת נפתחת מחדש, אבל החשבון שלה כבר איננו.
+// כך אפשר "לנקות" כיתה חדשה בלי לסכן כיתה שרק החלה להתמלא. הטבלאות
+// העסקיות של הכיתה חייבות להיות ריקות אף הן.
 //
 // שימוש:
 //   node database/set-class-owner.js --slug class_2 --owner-email <email> --owner-name "[שם]"
-//   ... והוספת --clear-users --max-users 1 --apply  כדי למחוק בפועל
+//   ... והוספת --clear-users --max-users 3 --keep-user-id 1 --apply  כדי למחוק בפועל
 //
 // בלי --apply הסקריפט מדפיס מה *היה* קורה בלי לכתוב כלום.
 // לפני הרצה עם --apply יש לעשות גיבוי:
@@ -49,11 +54,18 @@ async function main() {
   const ownerNameRaw = readArg('owner-name');
   const clearUsers = hasFlag('clear-users');
   const maxUsers = Number(readArg('max-users') ?? 0);
+  const keepUserIdRaw = readArg('keep-user-id');
+  const keepUserId = keepUserIdRaw === null ? null : Number(keepUserIdRaw);
   const apply = hasFlag('apply');
+
+  if (keepUserIdRaw !== null && (!Number.isInteger(keepUserId) || keepUserId <= 0)) {
+    fail(`--keep-user-id חייב להיות מספר חיובי: ${keepUserIdRaw}`);
+    return;
+  }
 
   if (!slug || (!ownerEmailRaw && !clearUsers)) {
     console.error('שימוש: node database/set-class-owner.js --slug class_2 --owner-email <email> [--owner-name "[שם]"]');
-    console.error('       [--clear-users --max-users <n>] [--apply]');
+    console.error('       [--clear-users --max-users <n> [--keep-user-id <id>]] [--apply]');
     process.exitCode = 1;
     return;
   }
@@ -116,8 +128,15 @@ async function main() {
         fail(`בכיתה ${users.rows.length} משתמשות, יותר מהמקסימום שהוגדר (${maxUsers}) — עוצרים.`);
         return;
       }
-      deleteIds = users.rows.map((u) => u.id);
+      if (keepUserId !== null && !users.rows.some((u) => u.id === keepUserId)) {
+        fail(`--keep-user-id ${keepUserId} אינו משתמשת בכיתה ${slug} — עוצרים בלי למחוק.`);
+        return;
+      }
+      deleteIds = users.rows.map((u) => u.id).filter((id) => id !== keepUserId);
       console.log(`→ יימחקו ${deleteIds.length} משתמשות מהסכימה ${slug}`);
+      if (keepUserId !== null) {
+        console.log(`   (מזהה ${keepUserId} נשמר — הבעלת)`);
+      }
     }
 
     if (!apply) {
@@ -135,6 +154,9 @@ async function main() {
           WHERE id = $1`,
         [row.id, ownerEmail, ownerName]
       );
+      // הרישום שבזיכרון של השרת נטען בעלייתו — בלי זה owner_email החדש
+      // לא יוכר עד לאתחול השרת (או עד ש-30 השניות של ה-cache יפוגו).
+      console.log('\nℹ️  לטעינת הבעלת בלי אתחול: ממתינים חצי דקה או מפעילים מחדש את השרת.');
     }
 
     if (deleteIds.length > 0) {
@@ -149,6 +171,8 @@ async function main() {
     console.log(`   משתמשות בכיתה כעת: ${after.rows[0].n}`);
     if (after.rows[0].n === 0 && ownerEmail) {
       console.log('   הכיתה ריקה — הבעלת יכולה להתחבר עכשיו לראשונה עם הסיסמה שתבחר.');
+    } else if (keepUserId !== null && after.rows[0].n > 0) {
+      console.log('   החשבון של הבעלת נשמר — מתחברים איתו כרגיל (בסיסמה או בגוגל).');
     } else if (after.rows[0].n > 0) {
       console.log('   הכניסה הראשונה לבעלת אינה זמינה כשהכיתה אינה ריקה — יש להתחבר עם החשבון הקיים.');
     }
