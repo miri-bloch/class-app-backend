@@ -1,71 +1,107 @@
 // תוכנת ביניים (Middleware) לאימות משתמשות.
 //
-// קיים מוד כפול:
-//  1. מוד מאובטח (מומלץ) — הזהות נמסרת מתוך טוקן חתום בכותרת Authorization,
-//     ולא ממה שהלקוח שולח בגוף הבקשה. כך אי אפשר לזייף "מי אני".
-//  2. מודל תאימות (Legacy) — ללקוחות ישנים שעדיין שולחים userId בגוף/בשאילתא.
-//     מופעל רק אם אין טוקן חוקי, כדי לא לשבור את ה-frontend הקיים.
-//     id הוא פר-סכימה, וזו הסיבה שטוקן של כיתה אחת אינו מקנה זהות
-//     בבקשה שנפתחה על סכימה אחרת (classMismatch).
+// הזהות נקבעת כך:
+//   1. טוקן חתום בכותרת Authorization — הוא הסמכות היחידה.
+//      בטוקן יש מזהה משתמשת ומזהה כיתה בלבד (ראו services/tokenService.js).
+//   2. השרת קורא את הרשומה מהמסד *של הכיתה הזו* (req.db) לפי המזהה:
+//      השם, המייל ודגל התלמידה אינם מגיעים מהטוקן אלא מהמסד, ולכן אינם
+//      ניתנים לזיוף מצד הדפדפן, ותמיד עדכניים (כולל אחרי שינוי שם).
+//   3. אין רשומה כזו בסכימה — אין זהות. טוקן של כיתה אחת לא מוצא משתמשת
+//      בכיתה שנייה, גם אם יש לה שם משתמשת עם אותו id, כי id הוא פר-סכימה
+//      והכיתה בטוקן נבדקה מול הרישום המאומת עוד לפני כן.
+//
+// מודל תאימות (Legacy): userId מהלקוח (גוף/שאילתא/נתיב) מתקבל *רק*
+// אם הוא שייך לכיתה של הבקשה ורק אם זו הכיתה הוותיקה — כך שמשתמשת
+// שכבר התחברה ממשיכה לעבוד בלי שינוי, ולא נפתחת זהות בכיתות החדשות.
 
 const { verifyToken } = require('../services/tokenService');
+const tenantRegistry = require('../services/tenantRegistry');
 
-// טוקן שנחתם בכיתה אחת (cls) לא ישמש בקשה שנפתחה על סכימה אחרת.
-// שני הצדדים מגיעים מאותו מקור בלבד — הטוקן החתום והרישום המאומת של
-// הכיתות — ולכן זו בדיקת עקביות פנימית, לא בחירה של הלקוח.
-// אם אין claim בטוקן, או שהבקשה לא עברה ניתוב כיתה (מסלול ימות) —
-// אין עם מה להשוות, וממשיכים כרגיל.
-function classMismatch(req, user) {
-  return Boolean(user && user.cls && req.classSlug && user.cls !== req.classSlug);
-}
-
-// אימות חובה: ללא טוקן חוקי הבקשה נדחית עם 401.
-function auth(req, res, next) {
-  const user = resolveUser(req);
-  if (!user) {
-    return res.status(401).json({ error: 'נדרשת התחברות לביצוע פעולה זו' });
-  }
-  if (classMismatch(req, user)) {
-    return res.status(401).json({ error: 'נדרשת התחברות מחדש' });
-  }
-  req.user = user;
-  next();
-}
-
-// אימות עם תאימות לאחור (Backward Compatible)
-// - אם קיים טוקן חוקי — הוא סמכותי.
-// - אם לא — נשען על userId מהלקוח (מדור ישן).
-function optionalAuth(req, res, next) {
-  const user = resolveUser(req);
-  // טוקן של כיתה אחרת אינו זהות בבקשה הזו — עדיף בלי משתמשת מאשר עם
-  // id של כיתה אחרת (שם id הוא פר-סכימה).
-  if (user && !classMismatch(req, user)) {
-    req.user = user;
-  } else {
-    req.user = null;
-  }
-  next();
-}
-
-// חולץ את הזהות: טוקן קודם כל, אחרת userId מצורת הבקשה.
-function resolveUser(req) {
-  const token = extractToken(req);
-  if (token) {
-    const user = verifyToken(token);
-    if (user) {
-      user.fromToken = true;
-      return user;
-    }
-  }
-  const legacyId = req.body?.userId ?? req.query?.userId ?? req.params?.userId ?? null;
-  return legacyId ? { id: legacyId, fromToken: false } : null;
-}
-
-// קורא את הטוקן מכותרת Authorization בפורמט: Bearer <token>
 function extractToken(req) {
   const header = req.headers['authorization'] || '';
   if (header.startsWith('Bearer ')) return header.slice(7).trim();
   return header.trim() || null;
 }
 
-module.exports = { auth, optionalAuth };
+// האם הטוקן שייך לכיתה של הבקשה.
+//   - טוקן חדש: מזהה הכיתה בטוקן מול הכיתה שאליה הניתוב הצביע.
+//   - טוקן ותיק (בלי כיתה): רק הכיתה הוותיקה.
+//   - בקשה שלא עברה ניתוב כיתה (מסלול ימות / נתיב ציבורי) — אין עם מה
+//     להשוות, והכיתה בטוקן עצמו כבר אומתה מול הרישום.
+function tokenBelongsToRequest(req, tokenUser) {
+  if (!req.tenant) return true;
+  if (tokenUser.version === 1) {
+    return tenantRegistry.getLegacyDefault()?.slug === req.tenant.slug;
+  }
+  return tokenUser.classId === req.tenant.id;
+}
+
+// טוען את המשתמשת מהמסד של הכיתה של הבקשה. null אם אין כזו.
+async function loadUser(req, tokenUser) {
+  if (!req.db) return null;
+  const result = await req.db.query(
+    'SELECT id, full_name, email, is_student FROM users WHERE id = $1',
+    [tokenUser.id]
+  );
+  const row = result.rows[0];
+  if (!row) return null;
+  return {
+    id: row.id,
+    full_name: row.full_name || null,
+    email: String(row.email || '').toLowerCase(),
+    is_student: Boolean(row.is_student),
+    cls: req.tenant ? req.tenant.slug : null,
+    fromToken: true
+  };
+}
+
+// אימות חובה: ללא טוקן חוקי הבקשה נדחית עם 401.
+async function auth(req, res, next) {
+  try {
+    const user = await resolveUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'נדרשת התחברות לביצוע פעולה זו' });
+    }
+    req.user = user;
+    next();
+  } catch (err) {
+    console.error('שגיאה באימות המשתמשת:', err.message);
+    return res.status(500).json({ error: 'שגיאה באימות ההתחברות' });
+  }
+}
+
+// אימות עם תאימות לאחור (Backward Compatible)
+// - אם קיים טוקן חוקי של הכיתה הזו — הוא סמכותי.
+// - אם לא — נשען על userId מהלקוח (מדור ישן, בכיתה הוותיקה בלבד).
+async function optionalAuth(req, res, next) {
+  try {
+    req.user = await resolveUser(req);
+    next();
+  } catch (err) {
+    console.error('שגיאה באימות המשתמשת:', err.message);
+    req.user = null;
+    next();
+  }
+}
+
+// חולץ את הזהות: טוקן קודם כל, אחרת userId מצורת הבקשה (לגאסי).
+async function resolveUser(req) {
+  const token = extractToken(req);
+  if (token) {
+    const tokenUser = verifyToken(token);
+    if (tokenUser && tokenBelongsToRequest(req, tokenUser)) {
+      return await loadUser(req, tokenUser);
+    }
+    // טוקן קיים אבל לא תקין — לא נופלים מיד ל-userId: זה בדיוק המצב
+    // שבו דפדפן עם טוקן ישן "מחליף" זהות בשקט. מחזירים "אין משתמשת".
+    return null;
+  }
+
+  const legacyId = Number(req.body?.userId ?? req.query?.userId ?? req.params?.userId ?? 0);
+  if (!Number.isInteger(legacyId) || legacyId <= 0) return null;
+  // לגאסי — רק בכיתה הוותיקה. בכיתה חדשה אין זהות בלי טוקן.
+  if (!req.tenant || req.tenant.slug !== tenantRegistry.LEGACY_DEFAULT_SLUG) return null;
+  return { id: legacyId, fromToken: false };
+}
+
+module.exports = { auth, optionalAuth, extractToken };

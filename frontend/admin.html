@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>אזור הניהול</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body>
+
+  <!-- מצב טעינה ראשוני — עד שהשרת עונה אם יש הרשאה -->
+  <div id="admin-gate" class="gate">
+    <div class="gate-card">
+      <div class="spinner" aria-hidden="true"></div>
+      <p id="gate-text">בודקת הרשאה...</p>
+    </div>
+  </div>
+
+  <!-- מסך "אין הרשאה" / לא מחוברת -->
+  <div id="admin-denied" class="gate" hidden>
+    <div class="gate-card">
+      <div class="gate-icon" id="denied-icon">🔒</div>
+      <h1 id="denied-title">אין הרשאה לאזור הניהול</h1>
+      <p id="denied-text">אזור זה פתוח למנהלת-העל בלבד.</p>
+      <div class="gate-actions">
+        <a href="/" class="btn btn-primary">חזרה לדף הראשי</a>
+        <button type="button" class="btn btn-outline" id="denied-retry">בדיקה מחדש</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- אזור הניהול עצמו -->
+  <div id="admin-app" hidden>
+    <header class="admin-header">
+      <div class="admin-brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div>
+          <h1>אזור הניהול</h1>
+          <p class="brand-sub" id="admin-class-name"></p>
+        </div>
+      </div>
+      <nav class="admin-nav" aria-label="מסכים">
+        <button type="button" class="nav-btn is-active" data-view="users">משתמשות</button>
+        <button type="button" class="nav-btn" data-view="files">כל הקבצים</button>
+      </nav>
+      <div class="admin-me">
+        <span id="admin-email" class="me-email"></span>
+        <a href="/" class="btn btn-ghost">לדף הראשי</a>
+      </div>
+    </header>
+
+    <main class="admin-main">
+
+      <!-- ===== מסך המשתמשות ===== -->
+      <section id="view-users" class="view">
+        <div class="stats-row" id="users-stats"></div>
+
+        <div class="toolbar">
+          <input type="search" id="users-search" class="input" placeholder="חיפוש לפי שם או מייל...">
+          <select id="users-filter" class="input input-auto" aria-label="סינון">
+            <option value="all">הכול</option>
+            <option value="active">פעילות (24 שעות אחרונות)</option>
+            <option value="students">בנות בכיתה</option>
+            <option value="dormant">לא התחברו 7 ימים ומעלה</option>
+            <option value="never">טרם התחברו</option>
+          </select>
+          <select id="users-sort" class="input input-auto" aria-label="מיון">
+            <option value="last_seen">מיון: התחברות אחרונה</option>
+            <option value="name">מיון: שם</option>
+            <option value="files">מיון: מספר קבצים</option>
+            <option value="created">מיון: תאריך הרשמה</option>
+          </select>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table" id="users-table">
+            <thead>
+              <tr>
+                <th>שם</th>
+                <th>מייל</th>
+                <th>סטטוס</th>
+                <th>התחברות אחרונה</th>
+                <th class="num">קבצים</th>
+                <th class="num">נפח</th>
+                <th class="num">מטלות שהושלמו</th>
+                <th>הרשמה</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          <p class="empty" id="users-empty" hidden>לא נמצאו משתמשות שמתאימות לסינון.</p>
+        </div>
+      </section>
+
+      <!-- ===== מסך כל הקבצים ===== -->
+      <section id="view-files" class="view" hidden>
+        <div class="stats-row" id="files-stats"></div>
+
+        <div id="orphans-warning" class="alert" hidden></div>
+
+        <div class="toolbar">
+          <input type="search" id="files-search" class="input" placeholder="חיפוש לפי קובץ, בעלת הקובץ או מקצוע...">
+          <select id="files-limit" class="input input-auto" aria-label="כמה קבצים להציג">
+            <option value="200">200 אחרונים</option>
+            <option value="500" selected>500 אחרונים</option>
+            <option value="1000">1000 אחרונים</option>
+            <option value="2000">2000 אחרונים</option>
+          </select>
+          <button type="button" class="btn btn-outline" id="files-refresh">רענון</button>
+        </div>
+
+        <details class="panel" id="by-subject-panel">
+          <summary>סיכום לפי מקצוע</summary>
+          <div class="subject-grid" id="by-subject"></div>
+        </details>
+
+        <div class="table-wrap">
+          <table class="data-table" id="files-table">
+            <thead>
+              <tr>
+                <th>קובץ</th>
+                <th>בעלת הקובץ</th>
+                <th>מקצוע</th>
+                <th class="num">נפח</th>
+                <th>הועלה</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          <p class="empty" id="files-empty" hidden>לא נמצאו קבצים.</p>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- ===== כרטיס משתמשת (צד) ===== -->
+  <div id="drawer-overlay" class="drawer-overlay" hidden></div>
+  <aside id="drawer" class="drawer" hidden aria-label="כרטיס משתמשת">
+    <div class="drawer-head">
+      <div>
+        <h2 id="drawer-name"></h2>
+        <p id="drawer-email" class="drawer-sub"></p>
+      </div>
+      <button type="button" class="icon-btn" id="drawer-close" aria-label="סגירה">✕</button>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button type="button" class="tab is-active" role="tab" data-tab="details">פרטים</button>
+      <button type="button" class="tab" role="tab" data-tab="logins">התחברויות</button>
+      <button type="button" class="tab" role="tab" data-tab="files">קבצים אישיים</button>
+      <button type="button" class="tab" role="tab" data-tab="assignments">קבצי מטלות</button>
+    </div>
+
+    <div class="drawer-body">
+      <div class="tab-panel is-active" data-panel="details" id="panel-details"></div>
+      <div class="tab-panel" data-panel="logins" id="panel-logins"></div>
+      <div class="tab-panel" data-panel="files" id="panel-files"></div>
+      <div class="tab-panel" data-panel="assignments" id="panel-assignments"></div>
+    </div>
+  </aside>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="admin.js"></script>
+</body>
+</html>

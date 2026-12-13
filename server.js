@@ -22,13 +22,9 @@ app.use(express.json({ limit: '8mb' }));
 // בלי זה קו השינה היה מקבל בקשה עם גוף ריק ומאבד את הספרות/מזהה השיחה.
 app.use(express.urlencoded({ extended: false, limit: '64kb' }));
 
-// ניתוב לפי כיתה — מקום אחד לכל בקשה: הבוחר את הסכימה, פותח עבורה
-// טרנזקציה ושם את החיבור שלה על req.db. חייב להיות אחרי קריאת הגוף
-// (יש נתיבים שמבקשים כיתה בגוף) ולפני כל ראוט של API.
-//
-// הקבצים הסטטיים וה-index יושבים לפניו בכוונה — הם לא נוגעים במסד,
-// ואין טעם לתפוס להם חיבור מהמאגר.
-app.use(tenantAttach());
+// הקבצים הסטטיים וה-index יושבים לפני tenantAttach בכוונה — הם לא נוגעים
+// במסד, ואין טעם לתפוס להם חיבור מהמאגר. (הם חייבים להיות *לפניו* בפועל:
+// tenantAttach דורש טוקן/כיתה מכל נתיב לא-ציבורי ומחזיר 400 לעמודים.)
 
 // הגדרת תיקיית ה-frontend כתיקייה סטטית
 app.use(express.static(path.join(__dirname, 'frontend')));
@@ -37,6 +33,19 @@ app.use(express.static(path.join(__dirname, 'frontend')));
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'frontend', 'index.html'));
 });
+
+// אזור הניהול — עמוד נפרד (frontend/admin.html). הוא לא מחליף את
+// ה-index ולא מופיע בתפריט של הבנות; מגיעים אליו ישירות בכתובת /admin.
+// הגנת הנתונים היא בשרת (requireSuperAdmin) — העמוד עצמו מציג מסך
+// "אין הרשאה" למי שאינה מנהלת-על.
+app.get('/admin', (req, res) => {
+  res.sendFile(path.join(__dirname, 'frontend', 'admin.html'));
+});
+
+// ניתוב לפי כיתה — מקום אחד לכל בקשה: הבוחר את הסכימה, פותח עבורה
+// טרנזקציה ושם את החיבור שלה על req.db. חייב להיות אחרי קריאת הגוף
+// (יש נתיבים שמבקשים כיתה בגוף) ולפני כל ראוט של API.
+app.use(tenantAttach());
 
 // שליחת מייל דרך Brevo — מיוצגת במקום אחד בלבד: services/emailService.js
 // (כאן רק עטיפה דקה עבור מסלולים שניגשים דרך req.app.locals.sendEmail)
@@ -65,6 +74,7 @@ const eventRoutes = require('./routes/events');
 const personalFileRoutes = require('./routes/personalFiles');
 const feedbackRoutes = require('./routes/feedback');
 const sleepRoutes = require('./routes/sleep');
+const adminRoutes = require('./routes/admin');
 
 // חיבור כל הנתיבים (Routes) לקידומת ה-API שלהם
 app.use('/api/auth', authRoutes);
@@ -76,6 +86,7 @@ app.use('/api/events', eventRoutes);
 app.use('/api/personal-files', personalFileRoutes);
 app.use('/api/feedback', feedbackRoutes);
 app.use('/api/sleep', sleepRoutes);
+app.use('/api/admin', adminRoutes);
 // לראות בפועל מה ימות שולחת: פותחים בימות שלוחת api עם api_link ל-/_echo
 // (במקום /yemot), מתקשרים, ובודקים בלוג את רשימת הפרמטרים שהגיעו.
 // אבחון בלבד — לא נוגע במסד, אך הוא עדיין עובר ב-middleware שמעל, ומקבל

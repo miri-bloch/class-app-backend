@@ -109,9 +109,13 @@ router.patch('/me/settings', auth, async (req, res) => {
 
 // ---------- צינתוק תזכורת ללכת לישון ----------
 //
-// המשתתפת מפעילה באתר ובוחרת שעה (למשל 22:30), וימות מתקשרת אליה בשעה הזו.
-// זה נפרד מ-sleep_target_time ("שעת היעד" שמזיזה את סף הדיווח בזמן)
-// ומ-notification_time (שעת מייל המטלות): שלושה שעות, שלוש הגדרות.
+// המשתתפת בוחרת חלון חצי-שעה (22:30 … 04:00) או "לא רוצה תזכורת", וימות
+// מתקשרת אליה בתוך החלון הזה. זה נפרד מ-sleep_target_time ("שעת היעד" שמזיזה
+// את סף הדיווח בזמן) ומ-notification_time (שעת מייל המטלות): שלושה שעות,
+// שלוש הגדרות.
+//
+// האתר לא יכול לרשום אותה לרשימה בימות — אין API לכך. הרישום בפועל נעשה
+// בקו, והבחירה כאן נשמרת כדי להציג לה מה בחרה ולתת למנהלת תמונת מצב.
 
 router.get('/me/reminder', auth, async (req, res) => {
   try {
@@ -120,6 +124,54 @@ router.get('/me/reminder', auth, async (req, res) => {
   } catch (err) {
     console.error('שגיאה בטעינת הגדרות הצינתוק:', err);
     res.status(500).json({ error: 'שגיאה בטעינת הגדרות הצינתוק' });
+  }
+});
+
+// ---------- בחירת חלון הצינתוק ----------
+
+router.get('/me/list-slot', auth, async (req, res) => {
+  try {
+    const choice = await sleepService.getSleepListChoice(req.user.id, req.db);
+    if (!choice) return res.status(404).json({ error: 'המשתמשת לא נמצאה' });
+    res.json({
+      choice,
+      slots: sleepService.SLOT_TIMES.map((time, i) => ({ slot: i + 1, time })),
+      noReminderSlot: sleepService.NO_REMINDER_SLOT,
+      canEnable: yemotOutbound.isEnabled(),
+    });
+  } catch (err) {
+    console.error('שגיאה בטעינת בחירת חלון הצינתוק:', err);
+    res.status(500).json({ error: 'שגיאה בטעינת בחירת החלון' });
+  }
+});
+
+// גוף הבקשה: { slot: 1..12 } לבחירת חלון, { slot: 13 } ל"לא רוצה תזכורת",
+// { slot: null } לביטול הבחירה.
+// בחירה של חלון דורשת שהצינתוקים יהיו מוגדרים בשרת; "לא רוצה" עובד תמיד,
+// כדי שמי שרוצה להפסיק לא תיתקע בגלל הגדרת סביבה.
+router.put('/me/list-slot', auth, async (req, res) => {
+  const raw = req.body ? req.body.slot : undefined;
+  const slot = raw === null || raw === '' ? null : Number(raw);
+  const wantsReminder = slot !== null && slot !== sleepService.NO_REMINDER_SLOT;
+
+  if (wantsReminder && !yemotOutbound.isEnabled()) {
+    return res.status(503).json({ error: 'צינתוק התזכורת עדיין אינו זמין' });
+  }
+
+  try {
+    const result = await sleepService.setSleepListChoice(req.user.id, slot, req.db);
+    if (!result) return res.status(404).json({ error: 'המשתמשת לא נמצאה' });
+    if (result.error) return res.status(400).json({ error: result.error });
+
+    let message;
+    if (result.slot === sleepService.NO_REMINDER_SLOT) message = 'סומן שלא תישלח תזכורת';
+    else if (result.slot === null) message = 'הבחירה בוטלה';
+    else message = `נבחר חלון ${result.time}`;
+
+    res.json({ message, choice: result });
+  } catch (err) {
+    console.error('שגיאה בשמירת בחירת חלון הצינתוק:', err);
+    res.status(500).json({ error: 'שגיאה בשמירת הבחירה' });
   }
 });
 
@@ -189,6 +241,22 @@ function yemotText(res, text) {
 function isYemotRequest(req) {
   const ua = String(req.headers['user-agent'] || '').toLowerCase();
   return ua.includes('yemot');
+}
+
+// ה-middleware של הכיתה מדלג על נתיבי ימות, ולכן req.db אינם קיימים שם.
+// הם גם לא אמורים להתקיים: הקו מטפל במסד בעצמו, על המאגר הכללי.
+//
+// אבל נתיב /api/sleep/yemot* *כן* עובר באותו middleware — ובדפדפן (בלי
+// User-Agent של ימות) הוא מקבל כיתה חתומה וטרנזקציה. בלי להגן על כל
+// המסלול, તוקן של משתמשת יכול היה לפתוח בקשה עם AuthHeader וליפול על
+// מעבדת הטלפון, שמצפה לשדות של ימות בלבד. לכן כל מסלולי ימות דוחים כל
+// בקשה שאינה של הטלפון — לפני שנגעו במסד.
+function yemotOnly(req, res, next) {
+  if (!isYemotRequest(req)) {
+    console.warn('בקשת ימות נדחתה — מקור לא מזוהה:', req.headers['user-agent'], clientIp(req));
+    return res.status(403).type('text/plain; charset=utf-8').send('forbidden');
+  }
+  next();
 }
 
 // מבטיח רשומת שיחה קיימת ומחזיר אותה. INSERT ... ON CONFLICT כדי ששתי
@@ -337,10 +405,6 @@ function greetingForNow() {
 async function handleStatus(req, res) {
   const params = yemotParams(req);
 
-  if (!isYemotRequest(req)) {
-    console.warn('בקשת מצב אישי נדחתה — מקור לא מזוהה:', req.headers['user-agent'], clientIp(req));
-    return res.status(403).type('text/plain; charset=utf-8').send('forbidden');
-  }
   console.log('קו שינה — מצב אישי:', yemotKeyList(params) || '(בלי פרמטרים)');
 
   const phone = String(yemotGet(params, 'ApiPhone') || '').replace(/\D/g, '').slice(0, 20);
@@ -423,10 +487,6 @@ function addRankingPart(parts, ranking, when) {
 async function handleRanking(req, res) {
   const params = yemotParams(req);
 
-  if (!isYemotRequest(req)) {
-    console.warn('בקשת דירוג נדחתה — מקור לא מזוהה:', req.headers['user-agent'], clientIp(req));
-    return res.status(403).type('text/plain; charset=utf-8').send('forbidden');
-  }
   console.log('קו שינה — דירוג:', yemotKeyList(params) || '(בלי פרמטרים)');
 
   const phone = String(yemotGet(params, 'ApiPhone') || '').replace(/\D/g, '').slice(0, 20);
@@ -555,11 +615,6 @@ function yemotKeyList(params) {
 
 async function handleYemot(req, res) {
   const params = yemotParams(req);
-
-  if (!isYemotRequest(req)) {
-    console.warn('בקשת קו שינה נדחתה — מקור לא מזוהה:', req.headers['user-agent'], clientIp(req));
-    return res.status(403).type('text/plain; charset=utf-8').send('forbidden');
-  }
 
   // תיעוד התצורה בפועל — קריטי לאיבחון: אם ההקשה מגיעה בלי הספרות,
   // הרשימה כאן מראה בדיוק מה ימות שלחה ואיזה שם שדה השתמשה בו.
@@ -774,15 +829,16 @@ async function getCallStats(userId) {
 }
 
 // ימות יכולה לשלוח POST (api_url_post=yes) או GET. שני המסלולים לאותו מטפל.
-router.post('/yemot', handleYemot);
-router.get('/yemot', handleYemot);
+// yemotOnly ראשון — הבקשה נבדקת לפני שכל מטפל נכנס לפעולה.
+router.post('/yemot', yemotOnly, handleYemot);
+router.get('/yemot', yemotOnly, handleYemot);
 
 // שלוחת "מה המצב שלי" — הקראה בלבד, בלי הקשה ובלי רישום.
-router.post('/yemot/status', handleStatus);
-router.get('/yemot/status', handleStatus);
-router.post('/yemot/ranking', handleRanking);
-router.get('/yemot/ranking', handleRanking);
-router.post('/yemot/menu', handleMenu);
-router.get('/yemot/menu', handleMenu);
+router.post('/yemot/status', yemotOnly, handleStatus);
+router.get('/yemot/status', yemotOnly, handleStatus);
+router.post('/yemot/ranking', yemotOnly, handleRanking);
+router.get('/yemot/ranking', yemotOnly, handleRanking);
+router.post('/yemot/menu', yemotOnly, handleMenu);
+router.get('/yemot/menu', yemotOnly, handleMenu);
 
 module.exports = router;

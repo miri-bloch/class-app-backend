@@ -604,6 +604,112 @@ async function getSleepReminder(userId, db) {
   return result.rows[0] || { enabled: false, time: null };
 }
 
+// ---------- צינתוק לפי חלון חצי-שעה ----------
+
+// 12 החלונות: 22:30, 23:00, ... 04:00. הסדר הוא הסדר במסך, והמספר הסידורי
+// (מ-1) הוא מה שנשמר ב-users.sleep_list_slot.
+const SLOT_TIMES = Array.from({ length: 12 }, (_, i) => {
+  const minutes = 22 * 60 + 30 + i * 30;
+  // אחרי חצות יורדים שארית של יום שלם, ו-minutesToTime מציג 00:00/01:30 וכו'.
+  return minutesToTime(minutes % (24 * 60));
+});
+const NO_REMINDER_SLOT = 13;
+
+function slotTime(slot) {
+  const n = Number(slot);
+  if (!Number.isInteger(n) || n < 1 || n > SLOT_TIMES.length) return null;
+  return SLOT_TIMES[n - 1];
+}
+
+// הבחירה של המשתמשת: { slot, time, enabled, requiresPhoneLine }.
+// slot = null ⇒ עדיין לא בחרה. enabled = false ⇒ בחרה "לא רוצה תזכורת".
+async function getSleepListChoice(userId, db) {
+  const result = await db.query(
+    `SELECT sleep_list_slot AS slot, phone_number
+       FROM users WHERE id = $1`,
+    [userId]
+  );
+  const row = result.rows[0];
+  if (!row) return null;
+  const slot = row.slot === null || row.slot === undefined ? null : Number(row.slot);
+  return {
+    slot,
+    time: slotTime(slot),
+    enabled: slot !== null && slot !== NO_REMINDER_SLOT,
+    // הרישום בפועל נעשה בקו, ולכן בלי מספר טלפון אין מה לרשום.
+    hasPhone: Boolean(row.phone_number),
+  };
+}
+
+// שומרת את הבחירה. slot=13 ⇒ "לא רוצה", ושעה שנבחרה קודם מוסרת.
+// לא בודקים התאמה מול ימות: האתר לא יכול לשנות רשימה שם (אין API לכך),
+// ולכן ההגנה היחידה מפני צינתוק מיותר היא שהמשתתפת לא תירשם בקו.
+async function setSleepListChoice(userId, rawSlot, db) {
+  const slot = rawSlot === null || rawSlot === '' ? null : Number(rawSlot);
+  if (slot !== null && (!Number.isInteger(slot) || slot < 1 || slot > NO_REMINDER_SLOT)) {
+    return { error: 'יש לבחור אחד מהחלונות או "לא רוצה תזכורת"' };
+  }
+
+  const user = await db.query(
+    `SELECT id, phone_number FROM users WHERE id = $1`,
+    [userId]
+  );
+  if (user.rows.length === 0) return null;
+
+  const chosen = slot !== null && slot !== NO_REMINDER_SLOT;
+  const saved = await db.query(
+    `UPDATE users
+        SET sleep_list_slot = $2,
+            sleep_reminder_enabled = $3,
+            sleep_reminder_time = CASE WHEN $3 THEN $4::time ELSE NULL END
+      WHERE id = $1
+      RETURNING sleep_list_slot AS slot, phone_number`,
+    [userId, slot, chosen, chosen ? slotTime(slot) : null]
+  );
+
+  return {
+    slot: saved.rows[0].slot === null ? null : Number(saved.rows[0].slot),
+    time: slotTime(saved.rows[0].slot),
+    enabled: chosen,
+    hasPhone: Boolean(saved.rows[0].phone_number),
+  };
+}
+
+// החלון שנגמר כעת, לפי שעון ישראל: "2230" ⇒ slot 1.
+// מחזיר null אם אנחנו מחוץ לטווח 22:30–04:00 (כולל 04:00 עצמו).
+function currentSlot(now = new Date()) {
+  const p = toLocalParts(now);
+  const nowMinutes = p.hour * 60 + p.minute;
+  const slot = SLOT_TIMES.indexOf(minutesToTime(nowMinutes));
+  return slot === -1 ? null : slot + 1;
+}
+
+// "תפיסת" החלון ליום מסוים, כדי שריצה כפולה של המתזמן לא תשלח פעמיים.
+// sleep_reminder_log.user_id מחייב משתמשת קיימת, ולכן הוא לא מתאים לשורה
+// ברמת חלון. במקום זה נשמרת רשומה אחת ב-class_settings לכל (יום, חלון):
+// המפתח הוא "sleep_tzintuk:YYYY-MM-DD:N", והערך מתעדכן בתוצאת ימות.
+async function claimSlotCampaign(day, slot, db, schema) {
+  const t = tablePrefix(schema);
+  const key = `sleep_tzintuk:${day}:${slot}`;
+  const result = await db.query(
+    `INSERT INTO ${t}class_settings (key, value)
+     VALUES ($1, 'sent')
+     ON CONFLICT (key) DO NOTHING
+     RETURNING key`,
+    [key]
+  );
+  return result.rows.length > 0;
+}
+
+async function setSlotCampaignResult(day, slot, detail, db, schema) {
+  const t = tablePrefix(schema);
+  const key = `sleep_tzintuk:${day}:${slot}`;
+  await db.query(
+    `UPDATE ${t}class_settings SET value = $2, updated_at = CURRENT_TIMESTAMP WHERE key = $1`,
+    [key, detail ? String(detail).slice(0, 300) : 'sent']
+  );
+}
+
 // ---------- קו טלפון ----------
 
 module.exports = {
@@ -632,4 +738,12 @@ module.exports = {
   getDueSleepReminders,
   logSleepReminder,
   updateSleepReminder,
+  SLOT_TIMES,
+  NO_REMINDER_SLOT,
+  slotTime,
+  currentSlot,
+  getSleepListChoice,
+  setSleepListChoice,
+  claimSlotCampaign,
+  setSlotCampaignResult,
 };

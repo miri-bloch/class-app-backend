@@ -1584,6 +1584,40 @@ body.has-open-overlay .float-stack {
   font-size: 0.9rem;
 }
 
+/* 12 חלונות חצי-שעה + כפתור "לא רוצה". הרשת גמישה כדי ש-4 בשורה במסך
+   מלא ו-2 בנייד, בלי רוחב קבוע שמתפוצץ. */
+.sleep-slot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 8px;
+  margin: 12px 0 8px;
+}
+.sleep-slot-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  padding: 8px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--card-border);
+  background: var(--input-bg);
+  color: var(--text-main);
+  font-size: 0.95rem;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.sleep-slot-btn:hover { border-color: var(--neon-cyan); }
+.sleep-slot-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.sleep-slot-btn.is-selected {
+  border-color: var(--neon-purple);
+  color: var(--neon-purple);
+  font-weight: 700;
+  box-shadow: 0 0 0 1px var(--neon-purple) inset;
+}
+/* dir=ltr על השעה כדי ש-04:00 לא יוצג כ-00:04 */
+.sleep-slot-time { direction: ltr; font-family: monospace; letter-spacing: 0.02em; }
+.sleep-slot-none { grid-column: 1 / -1; font-size: 0.9rem; }
+
 .sleep-phone-steps { margin: 6px 0 0; padding-inline-start: 1.2rem; color: var(--text-muted); font-size: 0.88rem; }
 .sleep-phone-steps li { margin: 4px 0; }
 /* מספר הקו — מוצג כמספר טלפון לחיץ. dir=ltr כדי שהספרות והווי לא ייתהפכו. */

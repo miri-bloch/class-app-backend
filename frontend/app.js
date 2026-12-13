@@ -9,6 +9,13 @@ let currentToken = localStorage.getItem('class_app_token') || null;
 // בין ביקור לביקור. זו *לא* הרשאה — השרת מחליט לאיזו כיתה הבקשה שייכת
 // לפי הטוקן בחתימה, והכיתה כאן רק מסייעת למסך הכניסה לפני שיש טוקן.
 const SELECTED_CLASS_KEY = 'class_app_selected_class';
+
+// כל מפתח של נתוני דפדפן מקבל את שם הכיתה הנוכחית — כדי שאירועי לוח
+// (ושאר נתונים מקומיים) של כיתה אחת לא יופיעו בכיתה שנייה באותו דפדפן.
+// בלי כיתה — מפתח משותף, כמו שהיה לפני פיצול הכיתות.
+function classScopedKey(base) {
+  return selectedClassSlug ? `${base}:${selectedClassSlug}` : base;
+}
 let selectedClassSlug = localStorage.getItem(SELECTED_CLASS_KEY) || null;
 // הרשימה שהגיעה מהשרת — slug ושם לתצוגה. הרשימה עצמה מגיעה מהמסד.
 let availableClasses = [];
@@ -101,11 +108,20 @@ function requireClassSelection() {
 // שליחת בקשות עם הטוקן בכותרת Authorization כדי שהשרת יזהה מי באמת מחוברת.
 // כשעוד אין טוקן (מסך הכניסה), הכיתה שנבחרה נשלחת בכותרת X-Class-Slug
 // כדי שהשרת ידע לאיזו כיתה לרשום ולאן להפנות את הכניסה.
+// בכל תשובה נבדקת גם החלפת כיתה: אם השרת סימן שהไซמה של הבקשה אינה
+// זו של הטוקן (למשל אחרי שהמשתמשת עברה למסך של כיתה אחרת) — הסשן נמחק
+// והדף נטען מחדש, כדי שלא יישארו על המסך נתונים של הכיתה הקודמת.
 async function authFetch(url, options = {}) {
   const headers = new Headers(options.headers || {});
   if (currentToken) headers.set('Authorization', `Bearer ${currentToken}`);
   else if (selectedClassSlug) headers.set('X-Class-Slug', selectedClassSlug);
-  return fetch(url, { ...options, headers });
+  const res = await fetch(url, { ...options, headers });
+  if (res.headers.get('X-Class-Changed') === '1') {
+    clearSessionStorage();
+    showToast('הכיתה שנבחרה שונתה — נא להתחבר מחדש', true);
+    window.location.reload();
+  }
+  return res;
 }
 
 const loginSection = document.getElementById('login-section');
@@ -187,20 +203,33 @@ document.addEventListener('DOMContentLoaded', () => {
   initGoogleClassLink();
   if (handleGoogleAuthReturn()) return;
 
+  // כניסה אוטומטית מהשמירה בדפדפן — רק כשיש גם טוקן חתום. בלי טוקן
+  // השרת לא יודע מי המשתמשת ולאיזו כיתה היא שייכת, והלוח היה נטען
+  // ריק או בכיתה הלא נכונה. במקרה כזה חוזרים למסך הכניסה.
   const savedUser = localStorage.getItem('class_app_user');
   const savedTime = localStorage.getItem('class_app_time');
-  
-  if (savedUser && savedTime) {
+  const savedToken = localStorage.getItem('class_app_token');
+
+  if (savedUser && savedTime && savedToken) {
     const twoWeeks = 14 * 24 * 60 * 60 * 1000;
     if (Date.now() - parseInt(savedTime) < twoWeeks) {
-      const userObj = JSON.parse(savedUser);
-      currentUserId = userObj.id;
-      currentUserName = userObj.full_name;
-      initDashboard(userObj.full_name, userObj.email);
-    } else {
-      localStorage.removeItem('class_app_user');
-      localStorage.removeItem('class_app_time');
+      try {
+        const userObj = JSON.parse(savedUser);
+        currentToken = savedToken;
+        // הכיתה שהשרת החתים בטוקן היא היחידה שנטענת — גם אם נשמרה בחירה אחרת.
+        if (userObj.cls) setSelectedClassSlug(userObj.cls);
+        currentUserId = userObj.id;
+        currentUserName = userObj.full_name;
+        initDashboard(userObj.full_name, userObj.email);
+        return;
+      } catch (e) {
+        console.error('שמירת הסשן בדפדפן אינה תקינה', e);
+      }
     }
+    clearSessionStorage();
+  } else if (savedUser || savedTime) {
+    // שאריות של סשן ישן בלי טוקן — מנקים כדי שלא ייתפסו כ"מחוברת".
+    clearSessionStorage();
   }
 });
 
@@ -220,16 +249,24 @@ function saveSession(user, token) {
   initDashboard(user.full_name, user.email);
 }
 
-function logoutSession() {
+// ניקוי הסשן בלבד — בלי שינוי במסך ובלי הודעה. משמשת גם בכניסה (לניקוי
+// שאריות) וגם ב-X-Class-Changed, שאחריו הדף נטען מחדש.
+function clearSessionStorage() {
   localStorage.removeItem('class_app_user');
   localStorage.removeItem('class_app_time');
   localStorage.removeItem('class_app_token');
   currentToken = null;
   currentUserId = null;
+  currentUserName = null;
+}
+
+function logoutSession() {
+  clearSessionStorage();
   dashboardApp.style.display = 'none';
   document.getElementById('user-profile-header').style.display = 'none';
   authContainer.style.display = 'block';
-  document.getElementById('login-form').reset();
+  const loginForm = document.getElementById('login-form');
+  if (loginForm) loginForm.reset();
   showToast('התנתקת מהמערכת בהצלחה');
 }
 
@@ -552,7 +589,7 @@ setInterval(async () => {
     });
     const data = await res.json();
     const badge = document.getElementById('online-count');
-    if (badge && data.onlineCount) {
+    if (badge && data.onlineCount !== undefined) {
       badge.textContent = data.onlineCount;
     }
   } catch (err) {}
@@ -569,7 +606,7 @@ document.getElementById('notice-form').addEventListener('submit', async (e) => {
 
   try {
     const formData = new FormData();
-    formData.append('author_id', currentUserId);
+    // הכותבת נקבעת בשרת לפי הטוקן — אין צורך (ואין אפשרות) לשלוח author_id.
     formData.append('title', title);
     formData.append('content', content);
     formData.append('is_important', 'true');
@@ -776,15 +813,21 @@ window.loadSleep = async function loadSleep() {
 
     const { settings, stats, night } = await meRes.json();
 
-    // הגדרות הצינתוק נטענות בנפרד: אם הן נכשלות (למשל השרת עוד לא פרוס),
+    // בחירת חלון הצינתוק נטענת בנפרד: אם היא נכשלת (למשל השרת עוד לא פרוס),
     // שאר מסך השינה ממשיך לעבוד כרגיל.
-    let reminder = { enabled: false, time: null };
+    let slotChoice = { slot: null, time: null, enabled: false, hasPhone: false };
+    let slotOptions = [];
     let canRemind = false;
     try {
-      const remRes = await authFetch(`${API_URL}/sleep/me/reminder`);
-      if (remRes.ok) ({ reminder, canEnable: canRemind } = await remRes.json());
+      const slotRes = await authFetch(`${API_URL}/sleep/me/list-slot`);
+      if (slotRes.ok) {
+        const data = await slotRes.json();
+        slotChoice = data.choice || slotChoice;
+        slotOptions = Array.isArray(data.slots) ? data.slots : [];
+        canRemind = data.canEnable === true;
+      }
     } catch (err) {
-      console.warn('לא נטענו הגדרות הצינתוק:', err.message);
+      console.warn('לא נטענה בחירת חלון הצינתוק:', err.message);
     }
 
     const lastNight = stats.lastNight;
@@ -850,7 +893,7 @@ window.loadSleep = async function loadSleep() {
         <p class="sleep-note">יש להזין את המספר שממנו תתבצע השיחה — הקו מזהה אותך לפי המחייג.</p>
       </section>
 
-      ${sleepRenderReminderCard(reminder, canRemind)}
+      ${sleepRenderReminderCard(slotChoice, slotOptions, canRemind)}
 
       <section class="card sleep-history">
         <h3 class="card-title">14 הלילות האחרונים</h3>
@@ -866,18 +909,13 @@ window.loadSleep = async function loadSleep() {
       });
     }
 
-    const reminderForm = document.getElementById('sleep-reminder-form');
-    if (reminderForm) {
-      const toggle = document.getElementById('sleep-reminder-enabled');
-      const timeField = document.getElementById('sleep-reminder-time');
-      if (toggle && timeField) {
-        toggle.addEventListener('change', () => {
-          timeField.disabled = !toggle.checked;
-        });
-      }
-      reminderForm.addEventListener('submit', (event) => {
-        event.preventDefault();
-        sleepSaveReminder();
+    const slotGrid = document.getElementById('sleep-slot-grid');
+    if (slotGrid) {
+      slotGrid.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-slot]');
+        if (!button || button.disabled) return;
+        const slot = button.dataset.slot === 'none' ? null : Number(button.dataset.slot);
+        sleepSaveListSlot(slot);
       });
     }
   } catch (err) {
@@ -886,12 +924,12 @@ window.loadSleep = async function loadSleep() {
   }
 };
 
-// כרטיס הצינתוק: המשתתפת בוחרת אם לקבל תזכורת טלפונית ללכת לישון, ובאיזו שעה.
-// אם השירות עדיין לא הופעל בשרת (canRemind=false) — הכפתור מושבת ומוסבר למה.
-function sleepRenderReminderCard(reminder, canRemind) {
-  const r = reminder || {};
-  const enabled = r.enabled === true;
-  const time = r.time || '';
+// כרטיס הצינתוק: 12 כפתורי חלון חצי-שעה (22:30 … 04:00) וכפתור "לא רוצה".
+// הבחירה כאן נשמרת באתר; הרישום לרשימה עצמו נעשה בקו, ולכן הכרטיס מסביר זאת.
+// אם השירות עדיין לא הופעל בשרת (canRemind=false) — הכפתורים מושבתים.
+function sleepRenderReminderCard(choice, slots, canRemind) {
+  const c = choice || {};
+  const selected = c.slot === null || c.slot === undefined ? null : Number(c.slot);
 
   if (!canRemind) {
     return `
@@ -901,46 +939,51 @@ function sleepRenderReminderCard(reminder, canRemind) {
       </section>`;
   }
 
+  const buttons = (slots || []).map(({ slot, time }) => `
+    <button type="button" class="sleep-slot-btn ${selected === slot ? 'is-selected' : ''}"
+            data-slot="${slot}" aria-pressed="${selected === slot}">
+      <span class="sleep-slot-time" dir="ltr">${escapeHtml(time)}</span>
+    </button>`).join('');
+
+  const statusHtml = selected === null
+    ? '<p class="sleep-note">עוד לא בחרת חלון.</p>'
+    : selected === 13
+      ? '<p class="sleep-note">בחרת שלא לקבל תזכורת.</p>'
+      : `<p class="sleep-note">בחרת חלון <strong dir="ltr">${escapeHtml(c.time || '')}</strong>.</p>`;
+
   return `
     <section class="card sleep-reminder-card">
       <h3 class="card-title">תזכורת טלפונית ללכת לישון</h3>
-      <p class="sleep-note">אם תרצי, הקו יצלצל אלייך בשעה שתבחרי ותזכיר לך ללכת לישון. אפשר לכבות בכל רגע.</p>
-      <form id="sleep-reminder-form" class="form-well form-row">
-        <label class="sleep-reminder-toggle">
-          <input type="checkbox" id="sleep-reminder-enabled" ${enabled ? 'checked' : ''}>
-          <span>אני רוצה לקבל תזכורת טלפונית</span>
-        </label>
-        <label class="field-label" for="sleep-reminder-time">שעת התזכורת</label>
-        <input type="time" id="sleep-reminder-time" value="${escapeHtml(time)}"
-               ${enabled ? '' : 'disabled'}>
-        <button type="submit" class="neon-btn">שמירת התזכורת</button>
-      </form>
+      <p class="sleep-note">בחרי חלון — הקו יצלצל אלייך בתוך החלון הזה ותזכיר לך ללכת לישון.</p>
+      <div class="sleep-slot-grid" id="sleep-slot-grid">
+        ${buttons}
+        <button type="button" class="sleep-slot-btn sleep-slot-none ${selected === 13 ? 'is-selected' : ''}"
+                data-slot="13" aria-pressed="${selected === 13}">
+          <span class="sleep-slot-time">לא רוצה תזכורת</span>
+        </button>
+      </div>
+      ${statusHtml}
+      <p class="sleep-note">
+        הרישום לרשימת הצינתוקים נעשה בקו הטלפון
+        (<a class="sleep-line-number" href="tel:+972772221375" dir="ltr">077-222-1375</a>).
+        ${c.hasPhone ? '' : 'קודם יש לשמור כאן למטה את מספר הטלפון שממנו תתבצע השיחה.'}
+      </p>
     </section>`;
 }
 
-async function sleepSaveReminder() {
-  const enabledInput = document.getElementById('sleep-reminder-enabled');
-  const timeInput = document.getElementById('sleep-reminder-time');
-  const enabled = Boolean(enabledInput && enabledInput.checked);
-  const time = timeInput ? timeInput.value.trim() : '';
-
-  if (enabled && !time) {
-    showToast('יש לבחור שעה לתזכורת', true);
-    return;
-  }
-
+async function sleepSaveListSlot(slot) {
   try {
-    const response = await authFetch(`${API_URL}/sleep/me/reminder`, {
+    const response = await authFetch(`${API_URL}/sleep/me/list-slot`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled, time }),
+      body: JSON.stringify({ slot }),
     });
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || 'שגיאה בשמירת התזכורת');
-    showToast(data.message || 'ההגדרה נשמרה');
+    if (!response.ok) throw new Error(data.error || 'שגיאה בשמירת הבחירה');
+    showToast(data.message || 'הבחירה נשמרה');
     await window.loadSleep();
   } catch (err) {
-    showToast(err.message || 'לא הצלחנו לשמור את התזכורת', true);
+    showToast(err.message || 'לא הצלחנו לשמור את הבחירה', true);
   }
 }
 
@@ -2921,7 +2964,7 @@ async function loadWeeklyCalendar() {
   const endStr = weekDays[6].toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric' });
   if (label) label.textContent = `שבוע: ${startStr} - ${endStr}`;
 
-  let events = JSON.parse(localStorage.getItem('class_events')) || [];
+  let events = JSON.parse(localStorage.getItem(classScopedKey('class_events'))) || [];
 
   // טעינת האירועים המשותפים מהשרת (מופיעים לכולם, לא אישיים)
   try {
@@ -3101,9 +3144,9 @@ if (calendarForm) {
       }
 
       // מנקים אירוע מקומי ישן בעל אותו שם ותאריך אם נשאר מה-localStorage
-      let localCalendarEvents = JSON.parse(localStorage.getItem('class_events')) || [];
+      let localCalendarEvents = JSON.parse(localStorage.getItem(classScopedKey('class_events'))) || [];
       localCalendarEvents = localCalendarEvents.filter(ev => !(ev.title === title && ev.date === date));
-      localStorage.setItem('class_events', JSON.stringify(localCalendarEvents));
+      localStorage.setItem(classScopedKey('class_events'), JSON.stringify(localCalendarEvents));
 
       calendarForm.reset();
       await loadWeeklyCalendar();
@@ -3132,9 +3175,9 @@ async function deleteEvent(id) {
       throw new Error(errData.error || 'שגיאה במחיקת האירוע');
     }
     // ניקוי מ-localStorage אם האירוע היה שם מפעם
-    let localCalendarEvents = JSON.parse(localStorage.getItem('class_events')) || [];
+    let localCalendarEvents = JSON.parse(localStorage.getItem(classScopedKey('class_events'))) || [];
     localCalendarEvents = localCalendarEvents.filter(ev => ev.id !== id);
-    localStorage.setItem('class_events', JSON.stringify(localCalendarEvents));
+    localStorage.setItem(classScopedKey('class_events'), JSON.stringify(localCalendarEvents));
     await loadWeeklyCalendar();
     showToast('האירוע נמחק מכולם בהצלחה');
   } catch (err) {
@@ -3255,17 +3298,27 @@ function switchDesign() {
   btn.setAttribute('aria-label', `מעבר ל${other.label}`);
 })();
 
-function verifyAdminPassword() {
-  const pass = document.getElementById('admin-password-input').value;
-  if (pass === 'MIRI') {
-    sessionStorage.setItem('admin_password', pass);
-    document.getElementById('admin-login-box').style.display = 'none';
-    document.getElementById('admin-panel-content').style.display = 'block';
-    showToast('התחברת בהצלחה לממשק הניהול!');
-    loadUsersList();
-    loadMilkRotationAdmin();
-  } else {
-    showToast('סיסמה שגויה!', true);
+// פתיחת ממשק הניהול. אין סיסמה בצד הלקוח: שואלים את השרת "האם אני
+// מנהלת-על?" (GET /api/admin/me), וההחלטה נשארת אצלו. 401 = עוד לא התחברה,
+// 403 = מחוברת אבל אין הרשאה.
+async function verifyAdminPassword() {
+  try {
+    const res = await authFetch(`${API_URL}/admin/me`);
+    if (res.ok) {
+      document.getElementById('admin-login-box').style.display = 'none';
+      document.getElementById('admin-panel-content').style.display = 'block';
+      const areaLink = document.getElementById('admin-area-link');
+      if (areaLink) areaLink.style.display = 'inline-block';
+      showToast('נפתח ממשק הניהול!');
+      loadUsersList();
+      loadMilkRotationAdmin();
+      return;
+    }
+    if (res.status === 401) showToast('נא להתחבר קודם לחשבון המנהלת', true);
+    else if (res.status === 403) showToast('לחשבון הזה אין הרשאת ניהול', true);
+    else showToast('לא ניתן לבדוק הרשאות כרגע — נסי שוב', true);
+  } catch (err) {
+    showToast('תקלת תקשורת מול השרת', true);
   }
 }
 
@@ -3283,7 +3336,6 @@ if (adminEmailForm) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          adminPassword: sessionStorage.getItem('admin_password'),
           toEmail: document.getElementById('admin-email-to').value,
           subject: document.getElementById('admin-email-subject').value,
           content: document.getElementById('admin-email-content').value

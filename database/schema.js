@@ -195,6 +195,26 @@ ALTER TABLE sleep_phone_calls ADD COLUMN IF NOT EXISTS raw_params TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS sleep_reminder_enabled BOOLEAN DEFAULT FALSE;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS sleep_reminder_time TIME;
 
+-- בחירת חלון הצינתוק: 1..12 = אחד מ-12 חלונות חצי-שעה (22:30 עד 04:00),
+-- 13 = "לא רוצה תזכורת", NULL = עדיין לא בחרה.
+-- הרישום עצמו נעשה בקו (רשימת צינתוק חינמית לכל חלון) — כאן נשמרת רק
+-- הבחירה לתצוגה ולסטטיסטיקה, ולכן העמודה הזו לא מחליפה את sleep_reminder_time
+-- אלא נוספת לצידה.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS sleep_list_slot SMALLINT;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    -- השיוך לטבלה עצמה (ולא רק לשם) הכרחי: שם אילוץ אינו ייחודי במסד,
+    -- ואילוץ באותו שם בטבלה אחרת היה משמיט את הבדיקה כאן בשקט.
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'users_sleep_list_slot_check'
+      AND conrelid = 'users'::regclass
+  ) THEN
+    ALTER TABLE users ADD CONSTRAINT users_sleep_list_slot_check
+      CHECK (sleep_list_slot BETWEEN 1 AND 13);
+  END IF;
+END $$;
+
 -- יומן צינתוקים — ייחודיות לפי תאריך ושעה מונעת צינתוק כפול אם המתזמן
 -- ירוץ פעמיים באותו חלון (למשל אחרי הפעלה מחדש של השרת).
 -- status: pending (נרשם לפני החיוג), sent, failed. מי שנשאר pending

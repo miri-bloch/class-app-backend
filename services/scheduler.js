@@ -22,11 +22,13 @@ const CLEANUP_TICK = '20 3 * * *';
 // חייב להתאים לקצב הזה — אחרת או שנפספס שעות, או שנשלח פעמיים.
 const EMAIL_TICK = '*/15 * * * *';
 
-// צינתוקי השינה נבדקים כל דקה — כאן דיוק הדקה כן חשוב (בחרה 22:00,
-// והצינתוק אמור לצלצל ב-22:00 ולא ב-22:14).
+// צינתוקי השינה נבדקים כל דקה — כאן דיוק הדקה כן חשוב: הצינתוק של 22:30
+// אמור לצלצל ב-22:30, לא ב-22:44.
 const SLEEP_REMINDER_TICK = '* * * * *';
-// חלון אחורה לבדיקת צינתוקים. גדול מהקצב, כדי שהרצה שנתקעה עדיין תשלים.
-const SLEEP_REMINDER_LOOKBACK = 5;
+// כמה דקות אחרי תחילת החלון עדיין מותר לשלוח אותו. אם השרת היה asleep
+// בדיוק בדקה של החלון, הריצה שאחרי ההתעוררות תשלים — אבל לא תשלח צינתוק
+// של 22:30 בשעה 23:20.
+const SLEEP_SLOT_GRACE_MINUTES = 10;
 
 // רשימת הסכימות הפעילות, לפי הרישום המאומת. כל משימה פר-כיתה עוברת
 // על הרשימה הזו — כמו בקשות של משתמשות, גם כאן אין נפילה שקטה ל-public.
@@ -140,26 +142,49 @@ function initScheduler() {
   // אין מייל יומי: הדיווח היחיד הוא בקו הטלפון והמקום האישי מוצג באתר בלבד.
   // המייל היחיד הוא סיכום שבועי כיתתי ביום שישי — בלי שמות של בנות.
 
-  // צינתוק תזכורת: כל דקה בודקים מי ביקשה צינתוק בשעה הזו (חלון של 5 דקות
-  // אחורה, כדי שהרצה שנתקעה לא תפיל את כל הלילה), ומחייגים. היומן
-  // (sleep_reminder_log) מבטיח צינתוק אחד ליום ולשעה גם בהרצה כפולה.
-  // הקריאה והרישום עוברים על החיבור הכללי (pool), כי כאן אין בקשה של
-  // משתמשת — ולכן סכימת הכיתה ניתנת במפורש לפונקציות השירות.
+  // צינתוק תזכורת: צינתוק אחד לכל חלון חצי-שעה, לכל הרשומות ברשימת הצינתוק
+  // החינמית של החלון. אין קריאה למספר בודד — הרשימה עצמה היא רשימת המנויות,
+  // וימות מחייגת לכולן בקריאה אחת.
+  //
+  // ריצה כל דקה, ותנאי הפתיחה הוא שהחלון "נסגר" בשנייה הזו: 22:30 נשלח
+  // ב-22:30:00–22:30:59. אם השרת היה asleep בדיוק בדקה הזו, הריצה שאחריה
+  // עדיין תראה את אותו חלון כל עוד אנחנו בתוך חלון הסבילות של 10 דקות —
+  // אבל לא יותר, כדי שצינתוק של 22:30 לא ייצא ב-23:15.
+  //
+  // class_settings מחזיק רשומה לכל יום ולכל חלון, ולכן ריצה כפולה (או שרת
+  // שעלה מחדש) לא תשלח את אותו צינתוק פעמיים.
   cron.schedule(SLEEP_REMINDER_TICK, async () => {
-    // בלי ימות יוצא מוגדר אין מה לשלוח — אלא אם במכוון רוצים את מצב הייבוש.
     if (!yemotOutbound.isEnabled()) return;
+
+    const now = new Date();
+    const slot = sleepService.currentSlot(now);
+    if (slot === null) return;
+
+    // חלון הסבילות: הדקות שחלפו מאז שהחלון התחיל.
+    const p = sleepService.toLocalParts(now);
+    const nowMinutes = p.hour * 60 + p.minute;
+    const startMinutes = sleepService.bedtimeToMinutes(sleepService.slotTime(slot));
+    const elapsed = (nowMinutes - startMinutes + 24 * 60) % (24 * 60);
+    if (elapsed >= SLEEP_SLOT_GRACE_MINUTES) return;
+
+    if (!yemotOutbound.listIdForSlot(slot)) {
+      console.log(`צינתוק שינה לחלון ${sleepService.slotTime(slot)} לא נשלח: אין רשימה מוגדרת (YEMOT_TZINTUK_LISTS)`);
+      return;
+    }
+
+    const day = sleepService.todayLocalDate();
+
     await forEachClass('שגיאה במתזמן צינתוקי השינה', async (schema) => {
-      const due = await sleepService.getDueSleepReminders(SLEEP_REMINDER_LOOKBACK, pool, schema);
-      for (const user of due) {
-        // רושמים "ממתין" לפני החיוג, כדי שהרצה כפולה לא תשלח פעמיים.
-        const claimed = await sleepService.logSleepReminder(user.id, user.reminder_time, 'pending', pool, schema);
-        if (!claimed) continue;
-        const result = await yemotOutbound.sendReminderCall(user.phone_number);
-        if (!result.ok) {
-          console.error(`צינתוק שינה ל-${user.full_name} (${user.reminder_time}) נכשל:`, result.detail);
-        }
-        await sleepService.updateSleepReminder(user.id, user.reminder_time, result.ok ? 'sent' : 'failed', result.detail, pool, schema);
+      const claimed = await sleepService.claimSlotCampaign(day, slot, pool, schema);
+      if (!claimed) return; // כבר נשלח היום
+
+      const result = await yemotOutbound.sendListTzintuk(slot);
+      if (result.ok) {
+        console.log(`צינתוק שינה לחלון ${sleepService.slotTime(slot)} נשלח (${schema}): ${result.detail}`);
+      } else {
+        console.error(`צינתוק שינה לחלון ${sleepService.slotTime(slot)} נכשל (${schema}): ${result.detail}`);
       }
+      await sleepService.setSlotCampaignResult(day, slot, result.detail, pool, schema);
     });
   }, { timezone: 'Asia/Jerusalem' });
 

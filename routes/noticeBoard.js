@@ -3,7 +3,8 @@ const router = express.Router();
 const multer = require('multer');
 const { uploadFileToDrive, downloadFileFromDrive } = require('../services/driveService');
 const { sendBrandedEmail, sendBrandedEmailWithAttachment } = require('../services/emailService');
-const { auth, optionalAuth } = require('../middleware/auth');
+const { auth } = require('../middleware/auth');
+const superAdminService = require('../services/superAdminService');
 
 // אותה תקרה כמו בשאר מסלולי ההעלאה — ראו ההסבר ב-routes/assignments.js.
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -56,15 +57,14 @@ router.get('/', async (req, res) => {
 });
 
 // הוספת מודעה חדשה ושליחת מייל מעוצב לכל המשתמשות דרך Brevo
-router.post('/', optionalAuth, uploadAttachments, async (req, res) => {
+// auth (ולא optionalAuth): הכותבת נלקחת רק מהטוקן — ה-body אינו קובע
+// זהות, כדי שלא יהיה אפשר לפרסם בשם משתמשת אחרת (ואיתה לשלוח להודעה)
+// ואז למחוק את המודעה "שלה". המערכת אינה תומכת בסשן בלי טוקן.
+router.post('/', auth, uploadAttachments, async (req, res) => {
   const { title, content, is_important } = req.body;
-  // זהות סמכותית מהטוקן אם קיים (במוד תאימות — מה-body)
-  const author_id = req.user?.id ?? req.body.author_id;
+  // הזהות סמכותית — מהמסד של הכיתה, לפי הטוקן. לא מהשדה author_id בגוף.
+  const author_id = req.user.id;
   const files = collectUploadedFiles(req);
-
-  if (!author_id) {
-    return res.status(401).json({ error: 'נדרשת התחברות לפרסום מודעה' });
-  }
 
   const db = req.db;
   try {
@@ -148,12 +148,28 @@ router.post('/', optionalAuth, uploadAttachments, async (req, res) => {
   }
 });
 
-// מחיקת הודעה מלוח המודעות
+// מחיקת הודעה מלוח המודעות — רק מי שפרסמה אותה, או מנהלת-על.
+// בשאילתה עצמה יש שוב תנאי על הכותבת (author_id = $3 OR $2), כך שגם אם
+// בין הבדיקה למחיקה המודעה תוחלף באחרת — לא יימחק משהו שאינו של השולחת.
 router.delete('/:id', auth, async (req, res) => {
   const { id } = req.params;
   const db = req.db;
   try {
-    await db.query('DELETE FROM notice_board WHERE id = $1', [id]);
+    const existing = await db.query('SELECT author_id FROM notice_board WHERE id = $1', [id]);
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ error: 'ההודעה לא נמצאה' });
+    }
+
+    const isAuthor = existing.rows[0].author_id === req.user.id;
+    const isSuperAdmin = isAuthor ? false : await superAdminService.isSuperAdmin(req.user.email);
+    if (!isAuthor && !isSuperAdmin) {
+      return res.status(403).json({ error: 'אפשר למחוק רק הודעה שפרסמת' });
+    }
+
+    await db.query(
+      'DELETE FROM notice_board WHERE id = $1 AND ($2::boolean OR author_id = $3)',
+      [id, isSuperAdmin, req.user.id]
+    );
     res.json({ message: 'ההודעה הוסרה בהצלחה' });
   } catch (err) {
     console.error(err);

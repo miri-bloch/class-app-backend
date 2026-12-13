@@ -24,12 +24,23 @@ CREATE TABLE IF NOT EXISTS app_meta.classes (
   domain TEXT,
   drive_folder_id TEXT,
   email_sender_name TEXT,
+  owner_email TEXT,
+  owner_name TEXT,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- שדרוג מסד שנוצר לפני הוספת עמודת הדומיין
 ALTER TABLE app_meta.classes ADD COLUMN IF NOT EXISTS domain TEXT;
+
+-- owner_email — מייל הבעלים של הכיתה. בכיתה חדשה וריקה אין עדיין אף
+-- משתמשת, ולכן רק המייל הזה יכול לפתוח בה את החשבון הראשון דרך מסך
+-- הכניסה (routes/auth.js). בכיתה ותיקה עם נתונים הערך הזה אינו מעניק
+-- כלום — התנאי לכניסה הראשונה הוא שהכיתה ריקה לגמרי.
+ALTER TABLE app_meta.classes ADD COLUMN IF NOT EXISTS owner_email TEXT;
+
+-- owner_name — שם התצוגה של חשבון הבעלים שנוצר בכניסה הראשונה לכיתה ריקה.
+ALTER TABLE app_meta.classes ADD COLUMN IF NOT EXISTS owner_name TEXT;
 
 -- לכל דומיין כיתה אחת בלבד. שני אינדקסים: הערך המלא, והערך בלי הפתיחית
 -- www. — כדי ש-www.example.com ו-example.com ייחשבו אותו דומיין.
@@ -62,7 +73,7 @@ async function listClasses(clientOrPool = pool, { activeOnly = false } = {}) {
   const where = activeOnly ? 'WHERE is_active = TRUE' : '';
   const result = await clientOrPool.query(
     `SELECT id, slug, display_name, schema_name, domain, drive_folder_id,
-            email_sender_name, is_active, created_at
+            email_sender_name, owner_email, owner_name, is_active, created_at
        FROM app_meta.classes
        ${where}
       ORDER BY id ASC`
@@ -75,13 +86,13 @@ async function listClasses(clientOrPool = pool, { activeOnly = false } = {}) {
 
 // רישום כיתה חדשה. slug ו-schema_name זהים לפי התכנון — בדיקת allowlist
 // אחת בלבד, בלי מיפוי נוסף שאפשר לעקוף.
-async function registerClass(client, { slug, displayName, domain = null, driveFolderId = null, emailSenderName = null }) {
+async function registerClass(client, { slug, displayName, domain = null, driveFolderId = null, emailSenderName = null, ownerEmail = null }) {
   assertSafeSchemaName(slug);
   const result = await client.query(
-    `INSERT INTO app_meta.classes (slug, display_name, schema_name, domain, drive_folder_id, email_sender_name)
-     VALUES ($1, $2, $1, $3, $4, $5)
-     RETURNING id, slug, display_name, schema_name, domain`,
-    [slug, displayName, domain, driveFolderId, emailSenderName]
+    `INSERT INTO app_meta.classes (slug, display_name, schema_name, domain, drive_folder_id, email_sender_name, owner_email)
+     VALUES ($1, $2, $1, $3, $4, $5, $6)
+     RETURNING id, slug, display_name, schema_name, domain, owner_email`,
+    [slug, displayName, domain, driveFolderId, emailSenderName, ownerEmail ? String(ownerEmail).trim().toLowerCase() : null]
   );
   return result.rows[0];
 }

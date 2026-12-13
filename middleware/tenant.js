@@ -11,8 +11,9 @@
 //      של כיתה מסוימת. אין דליפה בין בקשות.
 //
 // מאיזו כיתה הבקשה?
-//   - טוקן חתום שיש בו claim ‏cls — זהות המשתמשת. משתמשת שהתחברה
-//     לכיתה י"ד לא "תזלוג" לי"ג גם אם תשנה משהו בדפדפן, כי הטוקן חתום.
+//   - טוקן חתום שיש בו claim ‏cls — מזהה מספרי של הכיתה, שנבדק מול
+//     רישום הכיתות. משתמשת שהתחברה לכיתה אחת לא "תזלוג" לשנייה גם אם
+//     תשנה משהו בדפדפן, כי הטוקן חתום.
 //   - אחרת, אם הבקשה נושאת בחירת כיתה (גוף/שאלתא/כותרת X-Class-Slug) —
 //     רק לנתיבים ציבוריים: הרשמה/כניסה/רשימת כיתות.
 //   - אחרת, לנתיבים ציבוריים בלבד — הכיתה הקיימת (class_1), כדי שמסך
@@ -57,12 +58,18 @@ function extractToken(req) {
 
 // בכיתה החדשה אולי יש משתמשת אחרת עם אותו id? לא — id הוא פר-סכימה,
 // ולכן ה-claim של הכיתה הוא החלק שמבטיח על איזו סכימה מדובר.
+//
+// הכיתה בטוקן היא *מזהה* מהרישום המאומת, ולא שם סכימה: משתמשת אינה
+// יכולה "לבחור" כיתה אחרת, גם אם המזהה הזה כבר שייך לסכימה אחרת.
 function tokenTenant(req) {
   const token = extractToken(req);
   if (!token) return { tenant: null, tokenUser: null };
   const user = verifyToken(token);
   if (!user) return { tenant: null, tokenUser: null };
-  const tenant = user.cls ? tenantRegistry.bySlug(user.cls) : tenantRegistry.getLegacyDefault();
+  // טוקן ותיק (בלי מזהה כיתה) — הכיתה הוותיקה בלבד.
+  const tenant = user.classId
+    ? tenantRegistry.byId(user.classId)
+    : (user.version === 1 ? tenantRegistry.getLegacyDefault() : null);
   return { tenant, tokenUser: user };
 }
 
@@ -165,10 +172,9 @@ function tenantAttach({ privilegedOnly = false } = {}) {
     req.classSlug = schemaName;
     req.tenant = resolved.tenant;
 
-    // טוקן חוקי שהכיתה שלו לא קיימת (למשל כיתה שהושבתה): ממשיכים,
-    // אבל מודיעים בכותרת — ה-frontend יכול להציג הודעה ולבקש התחברות מחדש.
-    if (resolved.source === 'token' && resolved.tokenUser && resolved.tokenUser.cls
-        && resolved.tokenUser.cls !== schemaName) {
+    // טוקן חוקי שהכיתה שלו אינה תואמת את הסכימה שנבחרה בפועל: ממשיכים,
+    // אבל מודיעים בכותרת — ה-frontend מציג הודעה ומבקש התחברות מחדש.
+    if (resolved.source === 'token' && resolved.tenant.slug !== schemaName) {
       res.set('X-Class-Changed', '1');
     }
 

@@ -582,10 +582,12 @@
       <hr class="rule">
 
       <div class="group-label accent">אזור מנהלות:</div>
-      <div id="admin-login-box" class="row">
-        <input type="password" id="admin-password-input" placeholder="הקלידי סיסמת מנהלת...">
-        <button onclick="verifyAdminPassword()" class="btn btn-primary btn-sm">כנסי</button>
+      <!-- אין סיסמה: ההרשאה נקבעת לפי החשבון המחובר. -->
+      <div id="admin-login-box">
+        <button onclick="verifyAdminPassword()" class="btn btn-primary btn-sm">פתיחת אזור הניהול</button>
       </div>
+      <!-- קישור לאזור הניהול המלא — מוצג רק למי שהשרת אישר כמנהלת-על -->
+      <a id="admin-area-link" href="/admin" style="display: none; margin-top: 8px; font-size: 0.82rem; color: var(--neon-cyan);">לאזור הניהול המלא ←</a>
 
       <div id="admin-panel-content" style="display: none;">
         <div class="card-head">

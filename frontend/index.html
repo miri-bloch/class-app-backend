@@ -562,10 +562,12 @@
 
       <div style="text-align: right;">
         <div style="font-size: 0.9rem; font-weight: bold; color: var(--neon-purple); margin-bottom: 8px;">אזור מנהלות:</div>
+        <!-- אין סיסמה: ההרשאה נקבעת לפי החשבון המחובר. -->
         <div id="admin-login-box" style="display: flex; gap: 8px;">
-          <input type="password" id="admin-password-input" placeholder="הקלידי סיסמת מנהלת..." style="flex: 1; padding: 8px; font-size: 0.85rem;">
-          <button onclick="verifyAdminPassword()" class="neon-btn" style="width: auto; padding: 8px 15px; font-size: 0.85rem;">כנסי</button>
+          <button onclick="verifyAdminPassword()" class="neon-btn" style="width: 100%; padding: 8px 15px; font-size: 0.85rem;">פתיחת אזור הניהול</button>
         </div>
+        <!-- קישור לאזור הניהול המלא — מוצג רק למי שהשרת אישר כמנהלת-על -->
+        <a id="admin-area-link" href="/admin" style="display: none; margin-top: 8px; font-size: 0.82rem; color: var(--neon-cyan);">לאזור הניהול המלא ←</a>
         
         <div id="admin-panel-content" style="display: none; margin-top: 15px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
