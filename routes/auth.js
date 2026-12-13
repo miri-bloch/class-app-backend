@@ -136,9 +136,12 @@ router.post('/register', async (req, res) => {
     // גיבוב הסיסמה לפני שמירה — לעולם לא נאחסן סיסמה בשפה ברורה
     const hashedPassword = await hashPassword(password);
 
+    // הרשמה עצמית היא של תלמידה בכיתה שנבחרה, ולכן היא נרשמת כתלמידה
+    // פעילה מיד (is_student = TRUE). עד כה ההרשמה השאירה FALSE — כלומר
+    // כל מי שנרשמה נשארה מחוץ לרשימת המשתתפות עד שעדכנו אותה ידנית.
     const newUser = await pool.query(
-      `INSERT INTO ${tenant.schemaName}.users (full_name, email, password_hash)
-       VALUES ($1, $2, $3) RETURNING id, full_name, email`,
+      `INSERT INTO ${tenant.schemaName}.users (full_name, email, password_hash, is_student)
+       VALUES ($1, $2, $3, TRUE) RETURNING id, full_name, email, is_student`,
       [full_name, email, hashedPassword]
     );
 
@@ -343,15 +346,28 @@ router.get('/google/callback', async (req, res) => {
       [googleEmail]
     );
 
-    // משתמשת חדשה — נוצרת עם סיסמה ריקה: ניתן להתחבר רק דרך גוגל
-    // (comparePassword של ערך ריק לעולם לא יתאים לסיסמה אמיתית)
+    // מייל שאינו רשום בכיתה הזו — נכנס רק אם זו הכיתה הריקה של הבעלים
+    // (אותה דלת כמו בהתחברות הראשונה עם סיסמה), או אם יש כבר רשומה.
     if (result.rows.length === 0) {
+      const usersCount = await pool.query(
+        `SELECT COUNT(*)::int AS n FROM ${tenant.schemaName}.users`
+      );
+      const emptyClass = usersCount.rows[0].n === 0;
+      if (!emptyClass) {
+        return frontendError('החשבון הזה אינו רשום בכיתה שנבחרה — יש לבחור את הכיתה הנכונה');
+      }
+      if (!tenant.ownerEmail || tenant.ownerEmail !== googleEmail) {
+        return frontendError('החשבון הזה אינו רשום בכיתה הזו');
+      }
+      if (!tenant.ownerName) {
+        return frontendError('חסר שם לחשבון הבעלים של הכיתה — יש להגדירו בשרת');
+      }
       const inserted = await pool.query(
         `INSERT INTO ${tenant.schemaName}.users (full_name, email, password_hash, google_id, is_student)
          VALUES ($1, $2, '', $3, FALSE)
          ON CONFLICT (email) DO NOTHING
          RETURNING id, full_name, email`,
-        [googleUser.full_name || googleEmail.split('@')[0], googleEmail, googleUser.sub]
+        [tenant.ownerName, googleEmail, googleUser.sub]
       );
       // אם מישהי נרשמה בדרך הרגילה בין השורות — משתמשים ברשומה שלה
       result = inserted.rows.length > 0
