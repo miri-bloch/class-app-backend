@@ -157,9 +157,12 @@ router.post('/register', async (req, res) => {
     // גיבוב הסיסמה לפני שמירה — לעולם לא נאחסן סיסמה בשפה ברורה
     const hashedPassword = await hashPassword(password);
 
+    // הרשמה עצמית היא של תלמידה בכיתה שנבחרה, ולכן היא נרשמת כתלמידה
+    // פעילה מיד (is_student = TRUE). בלי זה ברירת המחדל FALSE משאירה
+    // אותה מחוץ לרשימת המשתתפות עד עדכון ידני.
     const newUser = await req.db.query(
-      `INSERT INTO users (full_name, email, password_hash)
-       VALUES ($1, $2, $3) RETURNING id, full_name, email, is_student`,
+      `INSERT INTO users (full_name, email, password_hash, is_student)
+       VALUES ($1, $2, $3, TRUE) RETURNING id, full_name, email, is_student`,
       [full_name, email, hashedPassword]
     );
 
