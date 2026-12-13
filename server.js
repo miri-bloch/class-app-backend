@@ -47,10 +47,7 @@ app.get('/admin', (req, res) => {
 // ניתוב לפי כיתה — מקום אחד לכל בקשה: הבוחר את הסכימה, פותח עבורה
 // טרנזקציה ושם את החיבור שלה על req.db. חייב להיות אחרי קריאת הגוף
 // (יש נתיבים שמבקשים כיתה בגוף) ולפני כל ראוט של API.
-const attachTenantMw = attachTenant;
-console.log('DEBUG attachTenantMw:', typeof attachTenantMw, 'attachTenant:', typeof attachTenant);
-app.use((req, res, next) => { console.log('mw reached'); next(); });
-app.use(attachTenantMw());
+app.use(attachTenant());
 
 // שליחת מייל דרך Brevo — מיוצגת במקום אחד בלבד: services/emailService.js
 // (כאן רק עטיפה דקה עבור מסלולים שניגשים דרך req.app.locals.sendEmail)
