@@ -53,10 +53,6 @@ function toRecord(row) {
     domain: row.domain ? bareDomain(row.domain) : null,
     driveFolderId: row.drive_folder_id || null,
     emailSenderName: row.email_sender_name || null,
-    // בעלת הכיתה — רק לה מותר ליצור את החשבון הראשון בכיתה ריקה.
-    // מנורמל לאותיות קטנות כמו כל השוואת מייל במערכת.
-    ownerEmail: row.owner_email ? String(row.owner_email).trim().toLowerCase() : null,
-    ownerName: row.owner_name ? String(row.owner_name).trim() : null,
   };
 }
 
@@ -149,9 +145,30 @@ function publicList() {
   return [...bySlug.values()].map((t) => ({ slug: t.slug, display_name: t.displayName }));
 }
 
-// אין כאן חיפוש מייל בין הכיתות. כל נתיב כניסה (התחברות, הרשמה, שחזור
-// סיסמה, גוגל) עובד רק על הכיתה שהמשתמשת בחרה במפורש. חיפוש כזה היה
-// בדיוק הדלת שדרכה מייל שקיים בכיתה אחת "מצא" לה חשבון בכיתה אחרת.
+// מאיזו כיתה המשתמשת? מחפשים את המייל בכל סכימה רשומה, בסדר קבוע (id עולה).
+// המייל הוא הזהות היחידה שחוצה כיתות, ולכן רק כאן מותר "להסתכל" ביותר
+// מסכימה אחת. הבדיקה נעשית בלי search_path — השם נלקח מהמפה המאומתת בלבד,
+// וכל סכימה נבדקת בנפרד, כך שאין מסלול שבו טבלה של כיתה אחת "נדבקת" לשנייה.
+//
+// מחזיר את רשומות הכיתות שבהן נמצא המייל — לא אובייקט משתמשת. בחירת
+// הסיסמה או ההשוואה נעשית על ידי הקורא, לפי הצורך.
+async function findClassesByEmail(email) {
+  const normalized = String(email || '').trim().toLowerCase();
+  if (!normalized) return [];
+  const found = [];
+  for (const tenant of bySlug.values()) {
+    const result = await pool.query(
+      `SELECT id, full_name, email, password_hash, google_id
+         FROM ${tenant.schemaName}.users
+        WHERE LOWER(email) = $1`,
+      [normalized]
+    );
+    if (result.rows.length > 0) {
+      found.push({ tenant, user: result.rows[0] });
+    }
+  }
+  return found;
+}
 
 module.exports = {
   REFRESH_MS,
@@ -166,6 +183,7 @@ module.exports = {
   getLegacyDefault,
   isLoaded,
   publicList,
+  findClassesByEmail,
   // ליתר ביטחון: מאפשר לבדוק את התבנית בלי לטעון את המודול דרך המסד.
   isValidSlug: (s) => typeof s === 'string' && CLASS_SLUG_RE.test(s),
 };
