@@ -24,16 +24,17 @@ function extractToken(req) {
 }
 
 // האם הטוקן שייך לכיתה של הבקשה.
-//   - טוקן חדש: מזהה הכיתה בטוקן מול הכיתה שאליה הניתוב הצביע.
-//   - טוקן ותיק (בלי כיתה): רק הכיתה הוותיקה.
+//   - טוקן עם cls: ה-slug שבטוקן מול ה-slug שאליו הניתוב הצביע.
+//     (verifyToken מחזיר cls בלבד — אין בטוקן classId או version.)
+//   - טוקן ותיק (בלי cls, הונפק לפני פיצול הכיתות): רק הכיתה הוותיקה.
 //   - בקשה שלא עברה ניתוב כיתה (מסלול ימות / נתיב ציבורי) — אין עם מה
 //     להשוות, והכיתה בטוקן עצמו כבר אומתה מול הרישום.
 function tokenBelongsToRequest(req, tokenUser) {
   if (!req.tenant) return true;
-  if (tokenUser.version === 1) {
+  if (!tokenUser.cls) {
     return tenantRegistry.getLegacyDefault()?.slug === req.tenant.slug;
   }
-  return tokenUser.classId === req.tenant.id;
+  return tokenUser.cls === req.tenant.slug;
 }
 
 // טוען את המשתמשת מהמסד של הכיתה של הבקשה. null אם אין כזו.

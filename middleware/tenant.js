@@ -20,6 +20,7 @@
 // אם רישום הכיתות עדיין לא עלה — 503. עדיף שהבקשה תיכשל מאשר שתנחש סכימה.
 
 const tenantRegistry = require('../services/tenantRegistry');
+const pool = require('../db');
 
 // הדומיין נכתב במקרה אחד בלבד (אותיות קטנות) — כדי שהשוואה לא תיכשל
 // בגלל "Example" מול "example".
@@ -74,13 +75,95 @@ function resolveTenant(host) {
   return null;
 }
 
-// מקצה לשרשור של הבקשה את הכיתה של הדומיין, או null אם הדומיין
-// אינו מזוהה עם כיתה.
+// הכיתה של הבקשה, לפי סדר עדיפות:
+//   1. דומיין שנרשם לכיתה — סמכותי, ואי אפשר לעקוף אותו בכותרת.
+//   2. הדומיין שעליו רץ האתר (DEFAULT_TENANT_HOST) — הכיתה הוותיקה.
+//   3. כותרת X-Class-Slug — הכיתה שנבחרה במסך הכניסה, כשאין עדיין דומיין
+//      לכל כיתה. הערך משמש *רק* כמפתח ברישום המאומת; ערך שאינו class_N
+//      או שאינו רשום — מתעלמים ממנו.
+//   4. כברירת מחדל — הכיתה הוותיקה, כדי שהתקנה קיימת לא תיפול.
+//
+// זה אותו כלל בדיוק כמו resolveLoginTenant ב-routes/auth.js, כדי שהבקשה
+// שאחרי הכניסה תגיע לאותה כיתה שאליה נכתבה בשעת הכניסה.
+function resolveRequestTenant(req) {
+  const byHostTenant = resolveTenant(resolveHost(req));
+  if (byHostTenant) return byHostTenant;
+
+  const rawSlug = req.get('x-class-slug');
+  if (tenantRegistry.isValidSlug(rawSlug)) {
+    const bySlugTenant = tenantRegistry.bySlug(rawSlug);
+    if (bySlugTenant) return bySlugTenant;
+  }
+
+  return tenantRegistry.getLegacyDefault();
+}
+
+// מקצה לשרשור של הבקשה את הכיתה, או null אם אין כיתה מזוהה.
+//
+// כאשר יש כיתה: נפתח חיבור מהפול, נפתחת טרנזקציה, ו-search_path מוגדר
+// מקומית לחיבור הזה (SET LOCAL) לסכימה של הכיתה ואחריה ל-public. כך כל
+// שאילתה בקוד שמשתמשת ב-req.db פונה לטבלאות של *הכיתה הזו* בלבד, בלי
+// לשנות שום דבר גלובלי בפול. בסוף הבקשה: COMMIT אם התשובה הצליחה,
+// ROLLBACK אחרת, והחיבור מוחזר לפול.
+//
+// כשהדומיין אינו מזוהה עם כיתה — req.db נשאר ריק, וכל מסלול שנוגע במסד
+// נעצר ב-404 דרך requireTenant, במקום לגעת בסכימה כלשהי.
 function attachTenant(req, res, next) {
   tenantRegistry
     .ready()
-    .then(() => {
-      req.tenant = resolveTenant(resolveHost(req));
+    .then(async () => {
+      const tenant = resolveRequestTenant(req);
+      req.tenant = tenant;
+
+      // מסלול שאינו תלוי בכיתה (למשל /api/health) — אין צורך בחיבור.
+      if (!tenant) return next();
+
+      const schemaName = tenant.schemaName;
+      let client;
+      try {
+        client = await pool.connect();
+      } catch (err) {
+        console.error('שגיאה בפתיחת חיבור למסד:', err.message);
+        return res.status(503).json({ error: 'המסד אינו זמין כרגע — נסי שוב בעוד רגע' });
+      }
+
+      // סגירה אחת בלבד — בין אם התשובה נשלחה ובין אם הלקוח ניתק.
+      let closed = false;
+      async function close(commit) {
+        if (closed) return;
+        closed = true;
+        try {
+          await client.query(commit ? 'COMMIT' : 'ROLLBACK');
+        } catch (err) {
+          console.error('שגיאה בסגירת הטרנזקציה:', err.message);
+        } finally {
+          client.release();
+        }
+      }
+
+      try {
+        // schemaName מגיע מהרישום המאומת בלבד (בתבנית class_N) ואינו
+        // נשזר מגוף הבקשה, ולכן בטוח לצרף אותו כפי שהוא.
+        await client.query('BEGIN');
+        await client.query(`SET LOCAL search_path TO ${schemaName}, public`);
+      } catch (err) {
+        console.error('שגיאה בהכנת החיבור לכיתה:', err.message);
+        await close(false);
+        return res.status(500).json({ error: 'שגיאה בהכנת החיבור למסד' });
+      }
+
+      req.db = client;
+      req.classSlug = schemaName;
+
+      let responded = false;
+      res.once('finish', () => {
+        responded = true;
+        close(res.statusCode < 400);
+      });
+      res.once('close', () => {
+        if (!responded) close(false);
+      });
+
       next();
     })
     .catch((err) => {
