@@ -20,6 +20,7 @@
 // אם רישום הכיתות עדיין לא עלה — 503. עדיף שהבקשה תיכשל מאשר שתנחש סכימה.
 
 const tenantRegistry = require('../services/tenantRegistry');
+const { verifyToken } = require('../services/tokenService');
 const pool = require('../db');
 
 // הדומיין נכתב במקרה אחד בלבד (אותיות קטנות) — כדי שהשוואה לא תיכשל
@@ -76,26 +77,64 @@ function resolveTenant(host) {
 }
 
 // הכיתה של הבקשה, לפי סדר עדיפות:
-//   1. דומיין שנרשם לכיתה — סמכותי, ואי אפשר לעקוף אותו בכותרת.
-//   2. הדומיין שעליו רץ האתר (DEFAULT_TENANT_HOST) — הכיתה הוותיקה.
-//   3. כותרת X-Class-Slug — הכיתה שנבחרה במסך הכניסה, כשאין עדיין דומיין
-//      לכל כיתה. הערך משמש *רק* כמפתח ברישום המאומת; ערך שאינו class_N
-//      או שאינו רשום — מתעלמים ממנו.
-//   4. כברירת מחדל — הכיתה הוותיקה, כדי שהתקנה קיימת לא תיפול.
+//   1. דומיין *שנרשם* לכיתה — סמכותי, ואי אפשר לעקוב אותו בכותרת.
+//   2. ה-claim cls בטוקן — הכיתה שאליה המשתמשת התחברה בפועל. זה הערוץ
+//      העיקרי אחרי הכניסה: אין עדיין דומיין לכל כיתה, וכל הבקשות מגיעות
+//      לאותו דומיין של Render. טוקן חתום אינו משהו שאפשר לזייף, ולכן
+//      הוא גובר על ברירת המחדל של הדומיין.
+//   3. כותרת X-Class-Slug — לפני התחברות, ממסך הכניסה.
+//   4. הדומיין שעליו רץ האתר (DEFAULT_TENANT_HOST) — הכיתה הוותיקה.
+//   5. כברירת מחדל — הכיתה הוותיקה, כדי שהתקנה קיימת לא תיפול.
 //
+// *שים לב לסדר 2 מול 4:* resolveTenant() כולל בתוכו את נפילת ברירת המחדל
+// של הדומיין. אם הוא נקרא ראשון, כל בקשה שמגיעה לדומיין הראשי — וזו כל
+// בקשה בסביבה הזו — מקבלת class_1 לפני שהטוקן בכלל נבדק. לכן הדומיין
+// נבדק כאן רק דרך byHost (רישום מפורש), והנפילה של DEFAULT_HOST נדחקה
+// לסוף השרשרת.
+//
+// בכל המקרים הערך משמש *רק* כמפתח ברישום המאומת, לא נשזר ל-SQL.
 // זה אותו כלל בדיוק כמו resolveLoginTenant ב-routes/auth.js, כדי שהבקשה
 // שאחרי הכניסה תגיע לאותה כיתה שאליה נכתבה בשעת הכניסה.
 function resolveRequestTenant(req) {
-  const byHostTenant = resolveTenant(resolveHost(req));
+  const host = resolveHost(req);
+
+  // 1. דומיין רשום בלבד — לא כולל נפילת DEFAULT_HOST.
+  const byHostTenant = host ? tenantRegistry.byHost(host) : null;
   if (byHostTenant) return byHostTenant;
 
+  // 2. הכיתה מהטוקן.
+  const tokenTenant = tenantFromToken(req);
+  if (tokenTenant) return tokenTenant;
+
+  // 3. כיתה מפורשת מהלקוח (לפני התחברות).
   const rawSlug = req.get('x-class-slug');
   if (tenantRegistry.isValidSlug(rawSlug)) {
     const bySlugTenant = tenantRegistry.bySlug(rawSlug);
     if (bySlugTenant) return bySlugTenant;
   }
 
+  // 4. הדומיין הראשי, ו-5. כברירת מחדל הכיתה הוותיקה.
+  //
+  // הנפילה האחרונה היא *תמיד* לכיתה הוותיקה ולא null: אין עדיין דומיין
+  // רשום לאף כיתה, והדומיין הראשי הוא של Render. אם DEFAULT_TENANT_HOST
+  // לא הוגדר בסביבה (או לא תואם בדיוק), בקשה ללא טוקן הייתה מקבלת null,
+  // ו-requireTenant היה מחזיר 404 לכל האתר. התנהגות זו זהה לקודם.
+  const byDefaultHost = resolveTenant(host);
+  if (byDefaultHost) return byDefaultHost;
+
   return tenantRegistry.getLegacyDefault();
+}
+
+// הכיתה מה-claim cls של הטוקן, או null. טוקן פגום או כזה שאין בו cls
+// (שהונפק לפני פיצול הכיתות) — מחזיר null, והשרשרת ממשיכה הלאה.
+function tenantFromToken(req) {
+  const header = req.get('authorization') || '';
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  if (!match) return null;
+
+  const tokenUser = verifyToken(match[1]);
+  if (!tokenUser || !tenantRegistry.isValidSlug(tokenUser.cls)) return null;
+  return tenantRegistry.bySlug(tokenUser.cls);
 }
 
 // מקצה לשרשור של הבקשה את הכיתה, או null אם אין כיתה מזוהה.

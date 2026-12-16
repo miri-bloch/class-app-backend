@@ -106,15 +106,16 @@ function requireClassSelection() {
 }
 
 // שליחת בקשות עם הטוקן בכותרת Authorization כדי שהשרת יזהה מי באמת מחוברת.
-// כשעוד אין טוקן (מסך הכניסה), הכיתה שנבחרה נשלחת בכותרת X-Class-Slug
-// כדי שהשרת ידע לאיזו כיתה לרשום ולאן להפנות את הכניסה.
+// הכיתה שנבחרה נשלחת תמיד בכותרת X-Class-Slug — גם כשיש טוקן. השרת מעדיף
+// את ה-claim cls שבטוקן, ומ-X-Class-Slug הוא נעזר רק כשהטוקן ותיק ואין בו
+// cls. בלי לשלוח אותה אחרי הכניסה, בקשה של י"ג הייתה נופלת לכיתה הוותיקה.
 // בכל תשובה נבדקת גם החלפת כיתה: אם השרת סימן שהไซמה של הבקשה אינה
 // זו של הטוקן (למשל אחרי שהמשתמשת עברה למסך של כיתה אחרת) — הסשן נמחק
 // והדף נטען מחדש, כדי שלא יישארו על המסך נתונים של הכיתה הקודמת.
 async function authFetch(url, options = {}) {
   const headers = new Headers(options.headers || {});
   if (currentToken) headers.set('Authorization', `Bearer ${currentToken}`);
-  else if (selectedClassSlug) headers.set('X-Class-Slug', selectedClassSlug);
+  if (selectedClassSlug) headers.set('X-Class-Slug', selectedClassSlug);
   const res = await fetch(url, { ...options, headers });
   if (res.headers.get('X-Class-Changed') === '1') {
     clearSessionStorage();
