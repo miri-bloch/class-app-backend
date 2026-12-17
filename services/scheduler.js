@@ -174,18 +174,20 @@ function initScheduler() {
 
     const day = sleepService.todayLocalDate();
 
-    await forEachClass('שגיאה במתזמן צינתוקי השינה', async (schema) => {
-      const claimed = await sleepService.claimSlotCampaign(day, slot, pool, schema);
-      if (!claimed) return; // כבר נשלח היום
+    // הצינתוק נשלח פעם אחת בלבד, לא פעם לכל כיתה: הוא קריאה אחת לרשימת
+    // מנויות אחת בימות, שאינה מפוצלת לפי סכימה. כשהתפיסה הייתה בתוך
+    // forEachClass, כל כיתה תפסה את אותו חלון ושלחה שוב — צינתוק כפול לכל
+    // כיתה. התפיסה והשליחה יושבות כאן, מחוץ ללולאה, על app_meta.
+    const claimed = await sleepService.claimSlotCampaign(day, slot, pool);
+    if (!claimed) return; // כבר נשלח היום
 
-      const result = await yemotOutbound.sendListTzintuk(slot);
-      if (result.ok) {
-        console.log(`צינתוק שינה לחלון ${sleepService.slotTime(slot)} נשלח (${schema}): ${result.detail}`);
-      } else {
-        console.error(`צינתוק שינה לחלון ${sleepService.slotTime(slot)} נכשל (${schema}): ${result.detail}`);
-      }
-      await sleepService.setSlotCampaignResult(day, slot, result.detail, pool, schema);
-    });
+    const result = await yemotOutbound.sendListTzintuk(slot);
+    if (result.ok) {
+      console.log(`צינתוק שינה לחלון ${sleepService.slotTime(slot)} נשלח: ${result.detail}`);
+    } else {
+      console.error(`צינתוק שינה לחלון ${sleepService.slotTime(slot)} נכשל: ${result.detail}`);
+    }
+    await sleepService.setSlotCampaignResult(day, slot, result.detail, pool);
   }, { timezone: 'Asia/Jerusalem' });
 
   // 07:00 ביום שישי — סיכום שבועי אחד לכל משתתפת, עם אותם מספרים לכולן
