@@ -7,6 +7,7 @@ const initScheduler = require('./services/scheduler');
 const tenantRegistry = require('./services/tenantRegistry');
 const { startPoolWarmup } = require('./services/sleepService');
 const { bootstrapSchema } = require('./database/schema');
+const { APP_META_DDL } = require('./database/app-meta');
 // השם המיוצא הוא attachTenant. ייבוא של שם שאינו קיים לא נופל כאן אלא
 // מחזיר undefined, ולכן הטעות מתגלה רק ב-app.use() למטה — בעליית השרת.
 const { attachTenant } = require('./middleware/tenant');
@@ -129,6 +130,14 @@ const PORT = process.env.PORT || 3000;
     await bootstrapSchema(client, 'public');
     await client.query('COMMIT');
     console.log('סכימת המסד עודכנה בהצלחה');
+
+    // טבלאות התור הגלובליות (למשל sleep_tzintuk_claims) — DDL שלם עם
+    // IF NOT EXISTS, ולכן בטוח להריץ בכל עלייה. כך הן קיימות תמיד, ולא רק
+    // אם הרצנו בעבר סקריפט חד-פעמי (create-class / add-super-admin).
+    // אחרי ה-COMMIT של bootstrapSchema — לחילוץ ב-DDL לא ישאיר את השרת
+    // בלי רישום הכיתות.
+    await pool.query(APP_META_DDL);
+    console.log('סכימת הרישום (app_meta) עודכנה בהצלחה');
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     console.error('שגיאה בעדכון סכימת המסד:', err.message);

@@ -73,10 +73,16 @@ async function auth(req, res, next) {
 
 // אימות עם תאימות לאחור (Backward Compatible)
 // - אם קיים טוקן חוקי של הכיתה הזו — הוא סמכותי.
-// - אם לא — נשען על userId מהלקוח (מדור ישן, בכיתה הוותיקה בלבד).
+// - אם אין טוקן כלל — נשען על userId מהלקוח (מדור ישן, בכיתה הוותיקה בלבד).
+//   הנתיבים עצמם אינם קוראים userId מהבקשה — הזהות מגיעה מכאן בלבד.
+// - טוקן *תקף* של כיתה אחרת — 403 CLASS_MISMATCH. לא ממשיכים "בלי
+//   משתמשת": אחרת הנתיב ממשיך עם req.db של הכיתה הזרה ומציג/כותב את
+//   הנתונים שלה. זה היה אחד משני מסלולי הדליפה בין כיתות.
 async function optionalAuth(req, res, next) {
   try {
-    req.user = await resolveUser(req);
+    const result = await resolveUserResult(req);
+    if (result.mismatch) return sendClassMismatch(res);
+    req.user = result.user;
     next();
   } catch (err) {
     console.error('שגיאה באימות המשתמשת:', err.message);
@@ -85,24 +91,43 @@ async function optionalAuth(req, res, next) {
   }
 }
 
-// חולץ את הזהות: טוקן קודם כל, אחרת userId מצורת הבקשה (לגאסי).
+// 403 אחיד לכל בקשה עם טוקן של כיתה אחרת.
+function sendClassMismatch(res) {
+  return res.status(403).json({
+    error: 'ההתחברות שייכת לכיתה אחרת — יש להתחבר מחדש בכיתה הזו',
+    code: 'CLASS_MISMATCH'
+  });
+}
+
 async function resolveUser(req) {
+  const result = await resolveUserResult(req);
+  return result.mismatch ? null : result.user;
+}
+
+// חולץ את הזהות: טוקן קודם כל, אחרת userId מצורת הבקשה (לגאסי).
+// מחזיר { user } או { mismatch: true } כשיש טוקן תקף מכיתה אחרת.
+async function resolveUserResult(req) {
   const token = extractToken(req);
   if (token) {
     const tokenUser = verifyToken(token);
-    if (tokenUser && tokenBelongsToRequest(req, tokenUser)) {
-      return await loadUser(req, tokenUser);
+    // טוקן תקף (חתימה + תוקף) אבל מכיתה אחרת — לא "אין משתמשת" אלא
+    // אי-התאמה מפורשת. טוקן פגום/פג-תוקף נשאר "אין משתמשת".
+    if (tokenUser && !tokenBelongsToRequest(req, tokenUser)) {
+      return { mismatch: true };
+    }
+    if (tokenUser) {
+      return { user: await loadUser(req, tokenUser) };
     }
     // טוקן קיים אבל לא תקין — לא נופלים מיד ל-userId: זה בדיוק המצב
     // שבו דפדפן עם טוקן ישן "מחליף" זהות בשקט. מחזירים "אין משתמשת".
-    return null;
+    return { user: null };
   }
 
   const legacyId = Number(req.body?.userId ?? req.query?.userId ?? req.params?.userId ?? 0);
-  if (!Number.isInteger(legacyId) || legacyId <= 0) return null;
+  if (!Number.isInteger(legacyId) || legacyId <= 0) return { user: null };
   // לגאסי — רק בכיתה הוותיקה. בכיתה חדשה אין זהות בלי טוקן.
-  if (!req.tenant || req.tenant.slug !== tenantRegistry.LEGACY_DEFAULT_SLUG) return null;
-  return { id: legacyId, fromToken: false };
+  if (!req.tenant || req.tenant.slug !== tenantRegistry.LEGACY_DEFAULT_SLUG) return { user: null };
+  return { user: { id: legacyId, fromToken: false } };
 }
 
 module.exports = { auth, optionalAuth, extractToken };

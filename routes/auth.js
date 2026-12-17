@@ -19,7 +19,8 @@ const activeUsers = new Map();
 // נקבעת עכשיו לפי המייל של מנהלת-העל בטוקן החתום — middleware/superAdmin.js.)
 
 router.post('/heartbeat', optionalAuth, async (req, res) => {
-  const userId = req.user?.id ?? req.body.userId;
+  // הזהות מ-optionalAuth בלבד (טוקן, או לגאסי בכיתה הוותיקה).
+  const userId = req.user?.id ?? null;
   const classKey = req.tenant ? req.tenant.slug : 'general';
   if (userId) {
     // מפתח לפי כיתה + מזהה: המזהה הוא פר-סכימה, ולכן "משתמשת 3" בכיתה אחת
@@ -48,8 +49,8 @@ router.post('/heartbeat', optionalAuth, async (req, res) => {
 
 router.get('/notification-settings/:userId', optionalAuth, async (req, res) => {
   try {
-    // זהות סמכותית מהטוקן אם קיים, אחרת (לגאסי) מהנתיב
-    const targetId = req.user?.id ?? req.params.userId;
+    // הזהות מ-optionalAuth בלבד (טוקן, או לגאסי בכיתה הוותיקה).
+    const targetId = req.user?.id ?? null;
     const result = await req.db.query(
       'SELECT email_notifications, notification_time FROM users WHERE id = $1',
       [targetId]
@@ -85,8 +86,8 @@ router.patch('/notification-settings/:userId', optionalAuth, async (req, res) =>
   }
 
   try {
-    // זהות סמכותית מהטוקן אם קיים, אחרת (לגאסי) מהנתיב
-    const targetId = req.user?.id ?? req.params.userId;
+    // הזהות מ-optionalAuth בלבד (טוקן, או לגאסי בכיתה הוותיקה).
+    const targetId = req.user?.id ?? null;
     values.push(targetId);
     const result = await req.db.query(
       `UPDATE users SET ${updates.join(', ')}
