@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const router = express.Router();
 // המאגר הכללי משמש כאן רק לקריאה/כתיבה בסכימה מפורשת (כניסה, גוגל,
 // שחזור סיסמה) — כלומר כשהיא עלולה להיות שונה מזו של הבקשה.
@@ -313,7 +314,11 @@ router.delete('/users/:id', requireSuperAdmin, async (req, res) => {
   }
 });
 
-// שכחתי סיסמה - שליחת המייל המעוצב
+// תוקף קוד האיפוס ומספר הניסיונות המקסימלי לפני שהוא נשרף.
+const RESET_CODE_TTL_MINUTES = 15;
+const RESET_MAX_ATTEMPTS = 5;
+
+// שכחתי סיסמה - יצירת קוד אימות ושליחתו במייל
 router.post('/forgot-password', async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase();
   // הכיתה שנבחרה במסך הכניסה היא היחידה שנבדקת — בדיוק כמו בהתחברות.
@@ -333,22 +338,112 @@ router.post('/forgot-password', async (req, res) => {
       return res.status(404).json({ error: 'כתובת המייל אינה קיימת במערכת' });
     }
 
-    // יצירת קוד איפוס חדש בן 4 ספרות. הקוד נשלח במייל, ורק הגיבוב שלו נשמר במסד.
-    const resetCode = String(Math.floor(1000 + Math.random() * 9000));
-    const hashedCode = await hashPassword(resetCode);
+    // יצירת קוד אימות חד-פעמי (6 ספרות). הקוד נשלח במייל, ורק הגיבוב שלו
+    // נשמר. הסיסמה הקיימת לא משתנה כאן — היא מוחלפת רק אחרי שהקוד אומת
+    // ב-/reset-password. בקשת איפוס חדשה מבטלת את הקודים הקודמים.
+    const resetCode = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
 
     await pool.query(
-      `UPDATE ${tenant.schemaName}.users SET password_hash = $1 WHERE id = $2`,
-      [hashedCode, user.id]
+      `UPDATE ${tenant.schemaName}.password_reset_codes
+          SET used_at = NOW()
+        WHERE user_id = $1 AND used_at IS NULL`,
+      [user.id]
+    );
+    const codeHash = await hashPassword(resetCode);
+    await pool.query(
+      `INSERT INTO ${tenant.schemaName}.password_reset_codes (user_id, code_hash, expires_at)
+       VALUES ($1, $2, NOW() + ($3 || ' minutes')::interval)`,
+      [user.id, codeHash, String(RESET_CODE_TTL_MINUTES)]
     );
 
-    // שליחת הקוד (4 ספרות) במייל האיפוס החדש
-    await sendPasswordResetEmail(user.email, user.full_name, resetCode);
+    await sendPasswordResetEmail(user.email, user.full_name, resetCode, RESET_CODE_TTL_MINUTES);
 
-    res.json({ message: 'קוד איפוס חדש נשלח בהצלחה לכתובת המייל שלך!' });
+    res.json({
+      message: 'קוד איפוס נשלח בהצלחה לכתובת המייל שלך!',
+      expiresInMinutes: RESET_CODE_TTL_MINUTES,
+    });
   } catch (err) {
     console.error('שגיאה בשחזור סיסמה:', err);
     res.status(500).json({ error: 'שגיאת שרת בתהליך שחזור הסיסמה' });
+  }
+});
+
+// השלמת איפוס הסיסמה: אימות הקוד ובחירת סיסמה חדשה.
+// הקוד נבדק רק בכיתה שנבחרה במסך הכניסה (כמו בהתחברות), ואין דרך להעביר
+// כיתה אחרת — גם אם המייל והקוד נכונים בכיתה אחרת.
+router.post('/reset-password', async (req, res) => {
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const code = String(req.body.code || '').trim();
+  const newPassword = String(req.body.newPassword || '');
+  const tenant = resolveLoginTenant(req);
+  if (!tenant) return classSlugMissing(res);
+  if (!tenantRegistry.isValidSlug(tenant.schemaName)) {
+    return res.status(500).json({ error: 'סכימת כיתה לא תקינה' });
+  }
+  if (!/^\d{6}$/.test(code)) {
+    return res.status(400).json({ error: 'קוד האיפוס חייב להיות 6 ספרות' });
+  }
+  if (newPassword.length < 4) {
+    return res.status(400).json({ error: 'נא לבחור סיסמה של 4 תווים לפחות' });
+  }
+
+  try {
+    const found = await pool.query(
+      `SELECT id, full_name, email, is_student FROM ${tenant.schemaName}.users WHERE LOWER(email) = $1`,
+      [email]
+    );
+    const user = found.rows[0];
+    if (!user) {
+      return res.status(400).json({ error: 'קוד האיפוס אינו תקין או שפג תוקפו' });
+    }
+
+    // הקוד הפעיל האחרון בלבד (בקשה חדשה מבטלת קודמות), אחרי אותו ניסיון
+    // הקוד מסומן כמנוצל. השורה ננעלת כדי ששתי בקשות במקביל לא יאמתו פעמיים.
+    const active = await pool.query(
+      `SELECT id, code_hash, attempts
+         FROM ${tenant.schemaName}.password_reset_codes
+        WHERE user_id = $1 AND used_at IS NULL AND expires_at > NOW()
+        ORDER BY id DESC
+        LIMIT 1
+        FOR UPDATE`,
+      [user.id]
+    );
+    const row = active.rows[0];
+    if (!row || row.attempts >= RESET_MAX_ATTEMPTS) {
+      return res.status(400).json({ error: 'קוד האיפוס אינו תקין או שפג תוקפו' });
+    }
+
+    const ok = await comparePassword(code, row.code_hash);
+    if (!ok) {
+      // ניסיון כושל נספר. כשהמכסה מלאה — הקוד נשרף ויש לבקש קוד חדש.
+      const burned = row.attempts + 1 >= RESET_MAX_ATTEMPTS;
+      await pool.query(
+        `UPDATE ${tenant.schemaName}.password_reset_codes
+            SET attempts = attempts + 1,
+                used_at = CASE WHEN $2 THEN NOW() ELSE used_at END
+          WHERE id = $1`,
+        [row.id, burned]
+      );
+      return res.status(400).json({ error: 'קוד האיפוס שגוי' });
+    }
+
+    const hashedPassword = await hashPassword(newPassword);
+    await pool.query(
+      `UPDATE ${tenant.schemaName}.users SET password_hash = $1 WHERE id = $2`,
+      [hashedPassword, user.id]
+    );
+    await pool.query(
+      `UPDATE ${tenant.schemaName}.password_reset_codes SET used_at = NOW() WHERE id = $1`,
+      [row.id]
+    );
+
+    // נותנים טוקן מיד — המשתמשת לא צריכה להקליד את הסיסמה החדשה שוב.
+    const safeUser = { id: user.id, full_name: user.full_name, email: user.email, cls: tenant.slug };
+    const token = signToken(user, tenant);
+    res.json({ message: 'הסיסמה הוחלפה בהצלחה', token, user: safeUser });
+  } catch (err) {
+    console.error('שגיאה באיפוס סיסמה:', err);
+    res.status(500).json({ error: 'שגיאת שרת בתהליך איפוס הסיסמה' });
   }
 });
 

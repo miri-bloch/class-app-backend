@@ -148,23 +148,26 @@ async function sendBrandedEmailWithAttachment(toEmail, subject, subtitleText, co
   await sendEmail(toEmail, subject, getBaseEmailTemplate(subtitleText, contentHtml), attachments);
 }
 
-// 1. מייל איפוס סיסמה — שולח קוד בן 4 ספרות לצורך הגדרה מחדש של הסיסמה
-async function sendPasswordResetEmail(toEmail, userName, code) {
+// 1. מייל איפוס סיסמה — שולח קוד בן 4 ספרות לאימות זהות, לפני הגדרת
+// סיסמה חדשה. הסיסמה עצמה לא מוחלפת כאן: השרת שומר את גיבוב הקוד בלבד,
+// והקוד פוקע אחרי רבע שעה ובשימוש ראשון.
+async function sendPasswordResetEmail(toEmail, userName, code, ttlMinutes = 15) {
   const content = `
     <div style="font-size: 20px; font-weight: bold; color: #22d3ee; margin-bottom: 20px;">
       איפוס סיסמה למערכת 🔐
     </div>
     <div style="font-size: 15px; color: #cbd5e1; margin-bottom: 8px;">
-      שלום ${userName},
+      שלום ${escapeHtml(userName)},
     </div>
     <div style="font-size: 14px; color: #94a3b8; margin-bottom: 25px;">
-      הוגשה בקשה לאיפוס סיסמת הגישה למערכת שלך. הנה קוד האיפוס החדש בן 4 הספרות:
+      הוגשה בקשה לאיפוס סיסמת הגישה למערכת שלך. הנה קוד האימות בן 4 הספרות:
     </div>
     <div style="display: inline-block; background: rgba(34, 211, 238, 0.05); border: 2px dashed #22d3ee; padding: 12px 30px; border-radius: 10px; font-size: 24px; font-weight: bold; color: #22d3ee; margin-bottom: 25px; letter-spacing: 4px;">
-      ${code}
+      ${escapeHtml(code)}
     </div>
     <div style="font-size: 12px; color: #64748b;">
-      התחברי למערכת עם הקוד הזה ואז תוכלי להגדיר סיסמה חדשה משלך.
+      הזיני את הקוד באתר ותוכלי לבחור סיסמה חדשה. הקוד תקף ל-${Number(ttlMinutes)} דקות בלבד,
+      ושימוש חד-פעמי. אם לא ביקשת איפוס — אפשר להתעלם מהמייל; הסיסמה הקיימת לא השתנתה.
     </div>
   `;
 

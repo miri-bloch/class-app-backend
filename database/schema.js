@@ -159,6 +159,19 @@ CREATE TABLE IF NOT EXISTS oauth_states (
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- קודי איפוס סיסמה. הקוד עצמו לא נשמר — רק הגיבוב שלו, יחד עם תוקף,
+-- מספר ניסיונות כושלים וספירה של שימושים. בקשת איפוס חדשה קודמת מבטלת
+-- קודמים, ורק בקשת "הגדרת סיסמה חדשה" צורכת את הקוד (used_at).
+CREATE TABLE IF NOT EXISTS password_reset_codes (
+  id SERIAL PRIMARY KEY,
+  user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash VARCHAR(255) NOT NULL,
+  attempts SMALLINT NOT NULL DEFAULT 0,
+  used_at TIMESTAMP,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS sleep_logs (
   id SERIAL PRIMARY KEY,
   user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -311,6 +324,9 @@ CREATE INDEX IF NOT EXISTS idx_notice_files_notice ON notice_files(notice_id);
 CREATE INDEX IF NOT EXISTS idx_sleep_logs_date ON sleep_logs(sleep_date, bedtime);
 CREATE INDEX IF NOT EXISTS idx_sleep_logs_user_date ON sleep_logs(user_id, sleep_date DESC);
 CREATE INDEX IF NOT EXISTS idx_sleep_phone_calls_phone ON sleep_phone_calls(phone, created_at DESC);
+-- אימות קוד איפוס מחפש את הקוד הפעיל האחרון של המשתמשת.
+CREATE INDEX IF NOT EXISTS idx_password_reset_codes_user
+  ON password_reset_codes (user_id, created_at DESC);
 `;
 
 // ===== תיקוני נתונים (לא DDL) =====
@@ -389,6 +405,7 @@ const TABLE_INSERT_ORDER = [
   'notice_files',
   'feedback_reports',
   'oauth_states',
+  'password_reset_codes',
   'sleep_logs',
   'sleep_phone_calls',
   'class_settings',
