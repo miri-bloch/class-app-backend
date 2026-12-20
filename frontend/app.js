@@ -2984,7 +2984,8 @@ async function loadWeeklyCalendar() {
   let personalEvents = [];
   if (currentUserId) {
     try {
-      const personalRes = await authFetch(`${API_URL}/events/personal?userId=${currentUserId}`);
+      // הזהות מהטוקן בלבד — השרת מתעלם מ-userId בבקשה.
+      const personalRes = await authFetch(`${API_URL}/events/personal`);
       if (personalRes.ok) {
         personalEvents = await personalRes.json();
         personalEvents = personalEvents.map(ev => ({ id: ev.id, title: ev.title, date: String(ev.event_date).slice(0, 10), personal: true }));

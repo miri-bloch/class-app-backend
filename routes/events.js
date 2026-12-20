@@ -136,9 +136,11 @@ router.post('/:id/confirm', optionalAuth, async (req, res) => {
 // ---------- אירועים אישיים (נראים רק ליוצרת, אינם מתאחדים עם המשותפים) ----------
 
 // שליפת האירועים האישיים של המשתמשת המחוברת בלבד
-router.get('/personal', optionalAuth, async (req, res) => {
-  // הזהות מ-optionalAuth בלבד — לא ניתן לבקש אירועים אישיים של אחרת.
-  const userId = req.user?.id ?? null;
+router.get('/personal', auth, async (req, res) => {
+  // הזהות מ-auth בלבד — לא ניתן לבקש אירועים אישיים של אחרת, וגם לא בלי
+  // משתמשת מחוברת: `WHERE user_id = NULL` היה מחזיר שורות יתומות, שהן בדיוק
+  // סימן לכך שהמסד כבר מכיל רשומה בלי בעלים.
+  const userId = req.user.id;
   const db = req.db;
   try {
     const result = await db.query(
