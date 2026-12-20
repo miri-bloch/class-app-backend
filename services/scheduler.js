@@ -5,6 +5,7 @@ const sleepService = require('./sleepService');
 const { runCleanup, summarize } = require('./cleanupService');
 const yemotOutbound = require('./yemotOutbound');
 const tenantRegistry = require('./tenantRegistry');
+const { isPausedSchema: isHomeworkEmailPaused } = require('./emailPause');
 
 // שם סכימה שאפשר לשזור ל-SQL. מקורו תמיד ברישום המאומת, והבדיקה כאן
 // היא אותה רשת ביטחון שב-services/cleanupService.js: סוטה ⇒ SQL לא ייבנה.
@@ -99,6 +100,13 @@ function initScheduler() {
         : '';
 
     await forEachClass('שגיאה בהרצת מתזמן המיילים', async (schema) => {
+      // הכיתה מושהית ⇒ לא שולחים לה מיילי מטלות בכלל. מיילים אחרים (תורנות,
+      // מודעות, קבצים) ממשיכים כרגיל — ההשהיה כאן, במקום אחד, ואינה נוגעת להם.
+      if (isHomeworkEmailPaused(schema)) {
+        console.log(`מיילי מטלות מושהים לכיתה ${schema} (HOMEWORK_EMAIL_PAUSE_SLUGS)`);
+        return;
+      }
+
       // חלון של 15 דקות אחורה במקום השוואה מדויקת לשעה:00.
       // כולם קובעים שעה עגולה (17:00, 20:00), ואם נשווה דקה בדיוק — כל
       // דקה שההרצה מפספסת (השרת עסוק, הרצה נכשלת) גורמת למייל לא להישלח
