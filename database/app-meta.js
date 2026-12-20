@@ -54,6 +54,20 @@ CREATE TABLE IF NOT EXISTS app_meta.super_admins (
   email TEXT UNIQUE NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- "תפיסת" צינתוק שינה — חד-פעמית וגלובלית.
+--
+-- הצינתוק נשלח לרשימת מנויות אחת אצל ימות, והיא אינה מפוצלת לפי כיתה. אם
+-- התפיסה הייתה נשמרת ב-class_settings של כל כיתה בנפרד, כל כיתה הייתה
+-- "תופסת" את אותו חלון ושולחת שוב לאותה רשימה — צינתוק כפול לכל כיתה.
+-- לכן התפיסה יושבת כאן, במקום אחד לכולן.
+CREATE TABLE IF NOT EXISTS app_meta.sleep_tzintuk_claims (
+  day DATE NOT NULL,
+  slot SMALLINT NOT NULL,
+  detail TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (day, slot)
+);
 `;
 
 // יוצרת את app_meta אם עוד לא קיימת. אידמפוטנטית לחלוטין — בטוחה

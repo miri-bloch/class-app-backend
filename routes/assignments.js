@@ -143,8 +143,10 @@ async function loadAssignmentsForUser(db, userId) {
 
 // 1. קבלת כל המטלות (כולל הערות אישיות וסימון V למשתמשת מסוימת)
 router.get('/', optionalAuth, async (req, res) => {
-  // זהות סמכותית מהטוקן אם קיים (להתאמה אישית), אחרת (לגאסי) מהשאילתא
-  const userId = req.user?.id ?? req.query.userId ?? null;
+  // הזהות מגיעה רק מ-optionalAuth (טוקן, או לגאסי בכיתה הוותיקה בלבד).
+  // אין נפילה ל-req.query.userId — אחרת אפשר לבקש את הסימונים וההערות
+  // של כל משתמשת בכיתה.
+  const userId = req.user?.id ?? null;
 
   // req.db = החיבור של הבקשה, לאחר שכבר נקבעה סכימת הכיתה.
   // אין כאן BEGIN/COMMIT משלו: הטרנזקציה שייכת ל-middleware.
@@ -411,8 +413,9 @@ router.get('/:id/files', async (req, res) => {
 router.post('/:id/note', optionalAuth, async (req, res) => {
   const assignmentId = req.params.id;
   const { note_text, is_completed } = req.body;
-  // זהות סמכותית מהטוקן אם קיים (במוד תאימות — מה-body)
-  const userId = req.user?.id ?? req.body.userId ?? null;
+  // הזהות מגיעה רק מ-optionalAuth: טוקן, או לגאסי userId בכיתה הוותיקה
+  // בלבד. אין נפילה ל-req.body.userId — אחרת אפשר לבקש הערות של כל id.
+  const userId = req.user?.id ?? null;
 
   if (!userId) {
     return res.status(401).json({ error: 'נדרשת התחברות לסימון מטלה' });

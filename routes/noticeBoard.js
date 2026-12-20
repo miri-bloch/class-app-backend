@@ -5,6 +5,7 @@ const { uploadFileToDrive, downloadFileFromDrive } = require('../services/driveS
 const { sendBrandedEmail, sendBrandedEmailWithAttachment } = require('../services/emailService');
 const { auth } = require('../middleware/auth');
 const superAdminService = require('../services/superAdminService');
+const { isEmailPausedForClass } = require('../services/emailPause');
 
 // אותה תקרה כמו בשאר מסלולי ההעלאה — ראו ההסבר ב-routes/assignments.js.
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -113,7 +114,19 @@ router.post('/', auth, uploadAttachments, async (req, res) => {
          </div>`
       : '';
 
-    // שליחת מייל אוטומטי לכל המשתמשות הרשומות דרך Brevo
+    // שליחת מייל אוטומטי לכל המשתמשות הרשומות דרך Brevo.
+    // השהיית מיילים זמנית לכיתה — מופעלת רק אם HOMEWORK_EMAIL_PAUSE_SLUGS
+    // כולל את הכיתה של הבקשה. המודעה עצמה נשמרת; רק המייל מדולג.
+    if (isEmailPausedForClass(req)) {
+      console.log(`מודעה ${noticeId}: מייל ההודעה לא נשלח — הכיתה מושהית למיילים זמנית`);
+      return res.status(201).json({
+        ...newNotice.rows[0],
+        files: savedFiles,
+        emails_skipped: true,
+        message: 'המודעה פורסמה, אך שליחת המיילים מושהית כרגע לכיתה הזו',
+      });
+    }
+
     const usersResult = await db.query('SELECT email FROM users WHERE email IS NOT NULL');
     let emailFailures = 0;
     for (const user of usersResult.rows) {

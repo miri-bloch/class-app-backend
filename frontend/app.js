@@ -620,9 +620,11 @@ document.getElementById('notice-form').addEventListener('submit', async (e) => {
     });
     const result = await res.json();
     if (!res.ok) throw new Error(result.error || 'שגיאה בפרסום המודעה');
-    showToast(result.email_failures
-      ? `המודעה פורסמה, אך שליחת המייל נכשלה ל-${result.email_failures} משתמשות`
-      : 'המודעה פורסמה ונשלח מייל אוטומטי לכולן!');
+    showToast(result.emails_skipped
+      ? 'המודעה פורסמה. שליחת המיילים מושהית כרגע לכיתה הזו'
+      : result.email_failures
+        ? `המודעה פורסמה, אך שליחת המייל נכשלה ל-${result.email_failures} משתמשות`
+        : 'המודעה פורסמה ונשלח מייל אוטומטי לכולן!');
     document.getElementById('notice-form').reset();
     loadNotices();
   } catch (err) {
@@ -2984,7 +2986,8 @@ async function loadWeeklyCalendar() {
   let personalEvents = [];
   if (currentUserId) {
     try {
-      const personalRes = await authFetch(`${API_URL}/events/personal?userId=${currentUserId}`);
+      // הזהות מהטוקן בלבד — השרת מתעלם מ-userId בבקשה.
+      const personalRes = await authFetch(`${API_URL}/events/personal`);
       if (personalRes.ok) {
         personalEvents = await personalRes.json();
         personalEvents = personalEvents.map(ev => ({ id: ev.id, title: ev.title, date: String(ev.event_date).slice(0, 10), personal: true }));
@@ -3491,27 +3494,87 @@ function showCustomPrompt(title, description, placeholder, callback) {
   };
 }
 
+// שחזור סיסמה בשני שלבים: (1) בקשת קוד למייל, (2) הזנת הקוד ובחירת סיסמה
+// חדשה. הסיסמה הקיימת לא משתנה עד שהקוד אומת.
+function promptPasswordResetCode(email, expiresInMinutes) {
+  showCustomPrompt(
+    'הזנת קוד איפוס',
+    `שלחנו קוד בן 6 ספרות לכתובת ${email}. הקוד תקף ל-${expiresInMinutes || 15} דקות:`,
+    '123456',
+    async (code) => {
+      if (!code) return;
+      if (!/^\d{6}$/.test(String(code).trim())) {
+        showToast('קוד האיפוס חייב להיות 6 ספרות', true);
+        return;
+      }
+
+      showCustomPrompt(
+        'סיסמה חדשה',
+        'בחרי סיסמה חדשה של 4 תווים לפחות:',
+        'סיסמה חדשה',
+        async (newPassword) => {
+          if (newPassword === null) return;
+          if (newPassword.length < 4) {
+            showToast('נא לבחור סיסמה של 4 תווים לפחות', true);
+            return;
+          }
+
+          showToast('מאפסת סיסמה, נא להמתין...');
+          try {
+            // fetch רגיל, לא authFetch: זו קריאה לפני התחברות. טוקן ישן
+            // בדפדפן היה קובע את הכיתה לפי הטוקן ולא לפי הבחירה במסך הכניסה.
+            const headers = { 'Content-Type': 'application/json' };
+            if (selectedClassSlug) headers['X-Class-Slug'] = selectedClassSlug;
+            const res = await fetch(`${API_URL}/auth/reset-password`, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                email,
+                code: String(code).trim(),
+                newPassword
+              })
+            });
+            const data = await res.json();
+            if (res.ok) {
+              showToast('הסיסמה הוחלפה בהצלחה, מתחברת...');
+              saveSession(data.user, data.token);
+            } else {
+              showToast(data.error || 'שגיאה באיפוס הסיסמה', true);
+            }
+          } catch (err) {
+            showToast('תקלת תקשורת מול השרת', true);
+          }
+        }
+      );
+    }
+  );
+}
+
 document.addEventListener('click', async (e) => {
   if (e.target && e.target.id === 'forgot-password-link') {
     e.preventDefault();
-    
+
     showCustomPrompt(
       'שחזור סיסמה למערכת',
-      'אנא הקישי את כתובת המייל איתה נרשמת, והסיסמה תישלח אלייך ישירות:',
+      'אנא הקישי את כתובת המייל איתה נרשמת, ונשלח אלייך קוד איפוס:',
       'name@example.com',
       async (email) => {
         if (!email) return;
+        const normalizedEmail = String(email).trim().toLowerCase();
 
-        showToast('שולחת מייל שחזור, נא להמתין...');
+        showToast('שולחת קוד איפוס, נא להמתין...');
         try {
-          const res = await authFetch(`${API_URL}/auth/forgot-password`, {
+          const headers = { 'Content-Type': 'application/json' };
+          if (selectedClassSlug) headers['X-Class-Slug'] = selectedClassSlug;
+          const res = await fetch(`${API_URL}/auth/forgot-password`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email: String(email).trim().toLowerCase() })
+            headers,
+            body: JSON.stringify({ email: normalizedEmail })
           });
           const data = await res.json();
           if (res.ok) {
-            showToast('הסיסמה נשלחה בהצלחה למייל שלך!');
+            showToast('קוד האיפוס נשלח למייל שלך!');
+            promptPasswordResetCode(normalizedEmail, data.expiresInMinutes);
           } else {
             showToast(data.error || 'שגיאה בשחזור הסיסמה', true);
           }

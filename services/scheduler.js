@@ -5,6 +5,7 @@ const sleepService = require('./sleepService');
 const { runCleanup, summarize } = require('./cleanupService');
 const yemotOutbound = require('./yemotOutbound');
 const tenantRegistry = require('./tenantRegistry');
+const { isPausedSchema: isHomeworkEmailPaused } = require('./emailPause');
 
 // שם סכימה שאפשר לשזור ל-SQL. מקורו תמיד ברישום המאומת, והבדיקה כאן
 // היא אותה רשת ביטחון שב-services/cleanupService.js: סוטה ⇒ SQL לא ייבנה.
@@ -99,6 +100,13 @@ function initScheduler() {
         : '';
 
     await forEachClass('שגיאה בהרצת מתזמן המיילים', async (schema) => {
+      // הכיתה מושהית ⇒ לא שולחים לה מיילי מטלות בכלל. מיילים אחרים (תורנות,
+      // מודעות, קבצים) ממשיכים כרגיל — ההשהיה כאן, במקום אחד, ואינה נוגעת להם.
+      if (isHomeworkEmailPaused(schema)) {
+        console.log(`מיילי מטלות מושהים לכיתה ${schema} (HOMEWORK_EMAIL_PAUSE_SLUGS)`);
+        return;
+      }
+
       // חלון של 15 דקות אחורה במקום השוואה מדויקת לשעה:00.
       // כולם קובעים שעה עגולה (17:00, 20:00), ואם נשווה דקה בדיוק — כל
       // דקה שההרצה מפספסת (השרת עסוק, הרצה נכשלת) גורמת למייל לא להישלח
@@ -151,8 +159,9 @@ function initScheduler() {
   // עדיין תראה את אותו חלון כל עוד אנחנו בתוך חלון הסבילות של 10 דקות —
   // אבל לא יותר, כדי שצינתוק של 22:30 לא ייצא ב-23:15.
   //
-  // class_settings מחזיק רשומה לכל יום ולכל חלון, ולכן ריצה כפולה (או שרת
-  // שעלה מחדש) לא תשלח את אותו צינתוק פעמיים.
+  // app_meta.sleep_tzintuk_claims מחזיקה רשומה גלובלית לכל יום ולכל חלון,
+  // ולכן ריצה כפולה (או שרת שעלה מחדש) לא תשלח את אותו צינתוק פעמיים —
+  // וגם לא תישלח שוב פעם לכל כיתה, כי הצינתוק מחוץ ל-forEachClass.
   cron.schedule(SLEEP_REMINDER_TICK, async () => {
     if (!yemotOutbound.isEnabled()) return;
 
@@ -174,18 +183,20 @@ function initScheduler() {
 
     const day = sleepService.todayLocalDate();
 
-    await forEachClass('שגיאה במתזמן צינתוקי השינה', async (schema) => {
-      const claimed = await sleepService.claimSlotCampaign(day, slot, pool, schema);
-      if (!claimed) return; // כבר נשלח היום
+    // הצינתוק נשלח פעם אחת בלבד, לא פעם לכל כיתה: הוא קריאה אחת לרשימת
+    // מנויות אחת בימות, שאינה מפוצלת לפי סכימה. כשהתפיסה הייתה בתוך
+    // forEachClass, כל כיתה תפסה את אותו חלון ושלחה שוב — צינתוק כפול לכל
+    // כיתה. התפיסה והשליחה יושבות כאן, מחוץ ללולאה, על app_meta.
+    const claimed = await sleepService.claimSlotCampaign(day, slot, pool);
+    if (!claimed) return; // כבר נשלח היום
 
-      const result = await yemotOutbound.sendListTzintuk(slot);
-      if (result.ok) {
-        console.log(`צינתוק שינה לחלון ${sleepService.slotTime(slot)} נשלח (${schema}): ${result.detail}`);
-      } else {
-        console.error(`צינתוק שינה לחלון ${sleepService.slotTime(slot)} נכשל (${schema}): ${result.detail}`);
-      }
-      await sleepService.setSlotCampaignResult(day, slot, result.detail, pool, schema);
-    });
+    const result = await yemotOutbound.sendListTzintuk(slot);
+    if (result.ok) {
+      console.log(`צינתוק שינה לחלון ${sleepService.slotTime(slot)} נשלח: ${result.detail}`);
+    } else {
+      console.error(`צינתוק שינה לחלון ${sleepService.slotTime(slot)} נכשל: ${result.detail}`);
+    }
+    await sleepService.setSlotCampaignResult(day, slot, result.detail, pool);
   }, { timezone: 'Asia/Jerusalem' });
 
   // 07:00 ביום שישי — סיכום שבועי אחד לכל משתתפת, עם אותם מספרים לכולן

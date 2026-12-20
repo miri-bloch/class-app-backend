@@ -685,28 +685,33 @@ function currentSlot(now = new Date()) {
 }
 
 // "תפיסת" החלון ליום מסוים, כדי שריצה כפולה של המתזמן לא תשלח פעמיים.
-// sleep_reminder_log.user_id מחייב משתמשת קיימת, ולכן הוא לא מתאים לשורה
-// ברמת חלון. במקום זה נשמרת רשומה אחת ב-class_settings לכל (יום, חלון):
-// המפתח הוא "sleep_tzintuk:YYYY-MM-DD:N", והערך מתעדכן בתוצאת ימות.
-async function claimSlotCampaign(day, slot, db, schema) {
-  const t = tablePrefix(schema);
-  const key = `sleep_tzintuk:${day}:${slot}`;
+//
+// התפיסה *גלובלית* ויושבת ב-app_meta — לא ב-class_settings של כיתה מסוימת.
+// הסיבה: הצינתוק הוא קריאה אחת לרשימת מנויות אחת בימות, שאינה מפוצלת לפי
+// כיתה. תפיסה פר-סכימה הייתה מאפשרת לכל כיתה לתפוס את אותו חלון ולשלוח
+// שוב לאותה רשימה, כלומר צינתוק כפול — פעם לכל כיתה.
+//
+// המפתח הוא (day, slot); ה-PRIMARY KEY הוא מה שמבטיח שרק קריאה אחת "תופסת"
+// את החלון, גם כשהמתזמן רץ על כמה סכימות ברצף.
+async function claimSlotCampaign(day, slot, db) {
   const result = await db.query(
-    `INSERT INTO ${t}class_settings (key, value)
-     VALUES ($1, 'sent')
-     ON CONFLICT (key) DO NOTHING
-     RETURNING key`,
-    [key]
+    `INSERT INTO app_meta.sleep_tzintuk_claims (day, slot, detail)
+     VALUES ($1, $2, 'sent')
+     ON CONFLICT (day, slot) DO NOTHING
+     RETURNING day, slot`,
+    [day, slot]
   );
   return result.rows.length > 0;
 }
 
-async function setSlotCampaignResult(day, slot, detail, db, schema) {
-  const t = tablePrefix(schema);
-  const key = `sleep_tzintuk:${day}:${slot}`;
+// מעדכנת את תוצאת השליחה. לא יוצרת רשומה — אם התפיסה לא נעשתה, אין על מה
+// לעדכן, וזה בדיוק המצב שבו הריצה האחרת כבר שלחה.
+async function setSlotCampaignResult(day, slot, detail, db) {
   await db.query(
-    `UPDATE ${t}class_settings SET value = $2, updated_at = CURRENT_TIMESTAMP WHERE key = $1`,
-    [key, detail ? String(detail).slice(0, 300) : 'sent']
+    `UPDATE app_meta.sleep_tzintuk_claims
+        SET detail = $3
+      WHERE day = $1 AND slot = $2`,
+    [day, slot, detail ? String(detail).slice(0, 300) : 'sent']
   );
 }
 

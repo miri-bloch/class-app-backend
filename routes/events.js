@@ -40,9 +40,9 @@ router.post('/', optionalAuth, async (req, res) => {
     return res.status(400).json({ error: 'כותרת ותאריך הם שדות חובה' });
   }
 
-  // זהות סמכותית: מהטוקן אם קיים, אחרת (לגאסי) מה-body
-  const userId = req.user?.id ?? req.body.userId ?? null;
-  const userName = req.user?.full_name ?? req.body.userName ?? 'משתמשת';
+  // זהות סמכותית מ-optionalAuth בלבד (טוקן, או לגאסי בכיתה הוותיקה).
+  const userId = req.user?.id ?? null;
+  const userName = req.user?.full_name ?? 'משתמשת';
 
   const db = req.db;
   try {
@@ -86,7 +86,8 @@ router.post('/', optionalAuth, async (req, res) => {
 // הצטרפות / אישור לאירוע קיים (עליית "הצטרפות" במקום הוספת כפילות)
 router.post('/:id/confirm', optionalAuth, async (req, res) => {
   const eventId = req.params.id;
-  const userId = req.user?.id ?? (req.body.userId || null);
+  // הזהות מ-optionalAuth בלבד — אין נפילה ל-req.body.userId.
+  const userId = req.user?.id ?? null;
 
   const db = req.db;
   try {
@@ -105,7 +106,7 @@ router.post('/:id/confirm', optionalAuth, async (req, res) => {
     }
 
     // הצטרפות ייחודית למשתמשת — מונע ספירה כפולה של אותה בנות
-    // הצטרפות חייבת זהות אמיתית (טוקן או userId): ללא זהות אין דרך למנוע כפילות,
+    // הצטרפות חייבת זהות אמיתית (טוקן, או לגאסי בכיתה הוותיקה): ללא זהות אין דרך למנוע כפילות,
     // ולכן איננו רושמים כלל (כל משתמשת מחוברת ממילא).
     if (userId) {
       const join = await db.query(
@@ -135,8 +136,11 @@ router.post('/:id/confirm', optionalAuth, async (req, res) => {
 // ---------- אירועים אישיים (נראים רק ליוצרת, אינם מתאחדים עם המשותפים) ----------
 
 // שליפת האירועים האישיים של המשתמשת המחוברת בלבד
-router.get('/personal', optionalAuth, async (req, res) => {
-  const userId = req.user?.id ?? req.query.userId ?? null;
+router.get('/personal', auth, async (req, res) => {
+  // הזהות מ-auth בלבד — לא ניתן לבקש אירועים אישיים של אחרת, וגם לא בלי
+  // משתמשת מחוברת: `WHERE user_id = NULL` היה מחזיר שורות יתומות, שהן בדיוק
+  // סימן לכך שהמסד כבר מכיל רשומה בלי בעלים.
+  const userId = req.user.id;
   const db = req.db;
   try {
     const result = await db.query(
@@ -156,7 +160,8 @@ router.get('/personal', optionalAuth, async (req, res) => {
 // הוספת אירוע אישי (שמור רק למשתמשת שיצרה אותו)
 router.post('/personal', optionalAuth, async (req, res) => {
   const { title, event_date } = req.body;
-  const userId = req.user?.id ?? req.body.userId ?? null;
+  // הזהות מ-optionalAuth בלבד (טוקן, או לגאסי בכיתה הוותיקה).
+  const userId = req.user?.id ?? null;
 
   if (!title || !event_date) {
     return res.status(400).json({ error: 'כותרת ותאריך הם שדות חובה' });
