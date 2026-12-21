@@ -95,6 +95,18 @@ async function initClassSelector() {
   });
 }
 
+// הכפתור "קישורי הגשה" מוסתר בכיתה 2 ומעלה. כיתה 1 (הוותיקה) נשארת
+// כמו שהיא — בלי כיתה מזוהה, הכפתור מוצג, כי בקרת הכיתה עדיין לא נטענה.
+// התצוגה נגזרת מה-slug בלבד — לא מהקישור עצמו, כדי שביטול ההסתרה
+// בעיצוב עתידי יהיה שינוי במקום אחד: הוסיפו את ה-slug לרשימה.
+// סובלני לפורמט: גם "2" וגם "class_2" / "class-2" נחשבים "כיתה 2".
+const NO_LINKS_FAB_CLASS_NUMBERS = ['class_2', 'class-2', '2'];
+function initLinksFabVisibility() {
+  const btn = document.getElementById('github-links-btn');
+  if (!btn) return;
+  btn.hidden = NO_LINKS_FAB_CLASS_NUMBERS.includes(selectedClassSlug);
+}
+
 // האם לבחור כיתה לפני שממשיכים. מחזיר true אם אפשר להמשיך.
 // התנאי הוא "יש מה לבחור" (יותר מכיתה אחת מהשרת) — לא בחירה קודמת,
 // כדי ששינוי שם של כיתה או הוספת כיתה לא ייחסמו על שמירה ישנה בדפדפן.
@@ -201,6 +213,7 @@ function initGoogleClassLink() {
 document.addEventListener('DOMContentLoaded', () => {
   initGoogleLoginButton();
   initClassSelector();
+  initLinksFabVisibility();
   initGoogleClassLink();
   if (handleGoogleAuthReturn()) return;
 

@@ -1872,6 +1872,11 @@ a.fab { text-decoration: none; }
    וב-aria-label כדי שיופיע בריחוף ובקורא מסך. */
 .fab-label { display: none; }
 
+/* [hidden] גובר על display: inline-flex של הכפתורים — קישורי הגשה
+   מוסתרים בכיתה 2 מתוך app.js (initLinksFabVisibility) */
+.float-stack .fab[hidden],
+.float-stack .fab-git[hidden] { display: none !important; }
+
 /* ============================ הוספת מטלה מהירה ============================
    כרטיס במסך הפתיחה (בלי התחברות) וכפתור צד שפותח את אותו טופס בחלון,
    זמין גם למשתמשת מחוברת. הכפתור יושב בראש ערימת הכפתורים הצפים. */
