@@ -117,7 +117,6 @@ const CLASS2_SLUGS = ['class_2', 'class-2', '2'];
 
 const CLASS_SUBJECTS = {
   class_2: [
-    'לימודי קודש',
     'בסיסי נתונים SQL',
     'Full Stack Git',
     'מתמטיקה בדידה',
@@ -134,52 +133,50 @@ const CLASS_SUBJECTS = {
 };
 
 // מערכת השעות של כיתה 2 — לפי המערכת החדשה (שעות לפי תקופות).
+// שעות הבוקר של לימוד תורני (ראשון, רביעי וחמישי) אינן מוצגות.
 const CLASS2_SCHEDULE = [
   {
     day: 'יום ראשון',
     lessons: [
-      { time: '08:45 - 13:05', subject: 'לימודי קודש' },
-      { time: '13:15 - 15:30', subject: 'בסיסי נתונים SQL' },
-      { time: '15:30 - 17:45', subject: 'Full Stack Git' }
+      { time: '13:15 - 16:10', subject: 'בסיסי נתונים SQL' },
+      { time: '16:20 - 17:45', subject: 'Full Stack Git' }
     ]
   },
   {
     day: 'יום שני',
     lessons: [
-      { time: '08:45 - 10:35', subject: 'מתמטיקה בדידה' },
-      { time: '10:45 - 13:05', subject: 'מערכות ספרתיות' },
-      { time: '13:15 - 15:30', subject: 'אנגלית עסקית' }
+      { time: '08:45 - 11:25', subject: 'מתמטיקה בדידה' },
+      { time: '11:25 - 14:40', subject: 'מערכות ספרתיות' },
+      { time: '14:50 - 17:45', subject: 'אנגלית עסקית' }
     ]
   },
   {
     day: 'יום שלישי',
     lessons: [
       { time: '08:45 - 10:35', subject: 'אלגוריתמיקה ותכנות java' },
-      { time: '10:45 - 12:10', subject: 'תקשורת נתונים' },
-      { time: '12:20 - 14:00', subject: 'אבטחת מידע' },
-      { time: '14:00 - 15:30', subject: 'מתמטיקה א׳' }
+      { time: '10:45 - 13:05', subject: 'תקשורת נתונים' },
+      { time: '13:15 - 15:30', subject: 'אבטחת מידע' },
+      { time: '15:30 - 17:00', subject: 'מתמטיקה א׳' }
     ]
   },
   {
     day: 'יום רביעי',
     lessons: [
-      { time: '08:45 - 11:25', subject: 'לימודי קודש' },
-      { time: '11:25 - 13:05', subject: 'מתמטיקה א׳' },
-      { time: '13:15 - 15:30', subject: 'full stack client' }
+      { time: '12:20 - 14:40', subject: 'מתמטיקה א׳' },
+      { time: '14:50 - 16:10', subject: 'full stack client' }
     ]
   },
   {
     day: 'יום חמישי',
     lessons: [
-      { time: '08:45 - 11:25', subject: 'לימודי קודש' },
-      { time: '11:25 - 13:05', subject: 'אלגוריתמיקה ותכנות java' },
-      { time: '13:15 - 15:30', subject: 'מבוא למחשבים' }
+      { time: '13:15 - 14:40', subject: 'אלגוריתמיקה ותכנות java' },
+      { time: '14:50 - 16:10', subject: 'מבוא למחשבים' }
     ]
   },
   {
     day: 'יום שישי',
     lessons: [
-      { time: '08:45 - 11:25', subject: 'עבודה מעשית' }
+      { time: '08:45 - 12:10', subject: 'עבודה מעשית' }
     ]
   }
 ];
