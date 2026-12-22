@@ -95,6 +95,165 @@ async function initClassSelector() {
   });
 }
 
+// הכפתור "קישורי הגשה" מוסתר בכיתה 2 ומעלה. כיתה 1 (הוותיקה) נשארת
+// כמו שהיא — בלי כיתה מזוהה, הכפתור מוצג, כי בקרת הכיתה עדיין לא נטענה.
+// התצוגה נגזרת מה-slug בלבד — לא מהקישור עצמו, כדי שביטול ההסתרה
+// בעיצוב עתידי יהיה שינוי במקום אחד: הוסיפו את ה-slug לרשימה.
+// סובלני לפורמט: גם "2" וגם "class_2" / "class-2" נחשבים "כיתה 2".
+const NO_LINKS_FAB_CLASS_NUMBERS = ['class_2', 'class-2', '2'];
+function initLinksFabVisibility() {
+  const btn = document.getElementById('github-links-btn');
+  if (!btn) return;
+  btn.hidden = NO_LINKS_FAB_CLASS_NUMBERS.includes(selectedClassSlug);
+}
+
+// ===== מקצועות ומערכת שעות לפי כיתה =====
+// כל כיתה לומדת מקצועות אחרים, ולכן רשימת המקצועות (בתפריטי ההוספה,
+// בקבצים האישיים ובחלון העריכה) ומערכת השעות השבועית אינן קבועות ב-HTML.
+// כיתה 1 (הוותיקה) נשארת בדיוק כמו שהייתה — הערכים שלה הם ברירת המחדל
+// שמופיעה ב-HTML, והמפה כאן מגדירה רק את הכיתות שהוגדרו מחדש.
+// ה-slug הוא המפתח; "class-2" ו-"2" נחשבים לאותה כיתה, כמו בהסתרת הכפתור.
+const CLASS2_SLUGS = ['class_2', 'class-2', '2'];
+
+const CLASS_SUBJECTS = {
+  class_2: [
+    'לימודי קודש',
+    'בסיסי נתונים SQL',
+    'Full Stack Git',
+    'מתמטיקה בדידה',
+    'מערכות ספרתיות',
+    'אנגלית עסקית',
+    'אלגוריתמיקה ותכנות java',
+    'תקשורת נתונים',
+    'אבטחת מידע',
+    'מתמטיקה א׳',
+    'full stack client',
+    'מבוא למחשבים',
+    'עבודה מעשית'
+  ]
+};
+
+// מערכת השעות של כיתה 2 — לפי המערכת החדשה (שעות לפי תקופות).
+const CLASS2_SCHEDULE = [
+  {
+    day: 'יום ראשון',
+    lessons: [
+      { time: '08:45 - 13:05', subject: 'לימודי קודש' },
+      { time: '13:15 - 15:30', subject: 'בסיסי נתונים SQL' },
+      { time: '15:30 - 17:45', subject: 'Full Stack Git' }
+    ]
+  },
+  {
+    day: 'יום שני',
+    lessons: [
+      { time: '08:45 - 10:35', subject: 'מתמטיקה בדידה' },
+      { time: '10:45 - 13:05', subject: 'מערכות ספרתיות' },
+      { time: '13:15 - 15:30', subject: 'אנגלית עסקית' }
+    ]
+  },
+  {
+    day: 'יום שלישי',
+    lessons: [
+      { time: '08:45 - 10:35', subject: 'אלגוריתמיקה ותכנות java' },
+      { time: '10:45 - 12:10', subject: 'תקשורת נתונים' },
+      { time: '12:20 - 14:00', subject: 'אבטחת מידע' },
+      { time: '14:00 - 15:30', subject: 'מתמטיקה א׳' }
+    ]
+  },
+  {
+    day: 'יום רביעי',
+    lessons: [
+      { time: '08:45 - 11:25', subject: 'לימודי קודש' },
+      { time: '11:25 - 13:05', subject: 'מתמטיקה א׳' },
+      { time: '13:15 - 15:30', subject: 'full stack client' }
+    ]
+  },
+  {
+    day: 'יום חמישי',
+    lessons: [
+      { time: '08:45 - 11:25', subject: 'לימודי קודש' },
+      { time: '11:25 - 13:05', subject: 'אלגוריתמיקה ותכנות java' },
+      { time: '13:15 - 15:30', subject: 'מבוא למחשבים' }
+    ]
+  },
+  {
+    day: 'יום שישי',
+    lessons: [
+      { time: '08:45 - 11:25', subject: 'עבודה מעשית' }
+    ]
+  }
+];
+
+// האם הכיתה הנוכחית היא כיתה 2 (לפי ה-slug שנבחר/נקבע בטוקן)
+function isClass2() {
+  return CLASS2_SLUGS.includes(selectedClassSlug);
+}
+
+// שם הכיתה להצגה בכרטיס מערכת השעות. כיתה 1 — "שבבים א'" כמו בכותרת ב-HTML.
+// כיתה 2 — "שבבים יג" (השם מהמערכת החדשה). אם הכיתה לא מזוהה — ברירת המחדל.
+function getScheduleClassLabel() {
+  if (isClass2()) return 'שבבים יג';
+  return "שבבים א'";
+}
+
+// מעדכן את תפריטי המקצועות הקבועים ב-HTML (הוספת מטלה, קבצים אישיים)
+// לרשימת המקצועות של הכיתה הנוכחית. כיתה 1 — לא נוגעים, הערכים שב-HTML נשארים.
+// "אחר" נשמר בקבצים האישיים (האפשרות האחרונה) כי הוא לא מקצוע לימוד.
+function applyClassSubjects() {
+  const subjects = isClass2() ? CLASS_SUBJECTS.class_2 : null;
+  if (!subjects) return;
+
+  const newAssignment = document.getElementById('new-assignment-subject');
+  if (newAssignment) {
+    const placeholder = newAssignment.querySelector('option[value=""]');
+    newAssignment.innerHTML = '';
+    if (placeholder) newAssignment.appendChild(placeholder);
+    subjects.forEach((s) => {
+      const opt = document.createElement('option');
+      opt.value = s;
+      opt.textContent = s;
+      newAssignment.appendChild(opt);
+    });
+  }
+
+  const personalFile = document.getElementById('personal-file-subject');
+  if (personalFile) {
+    const placeholder = personalFile.querySelector('option[value=""]');
+    const other = personalFile.querySelector('option[value="אחר"]');
+    personalFile.innerHTML = '';
+    if (placeholder) personalFile.appendChild(placeholder);
+    subjects.forEach((s) => {
+      const opt = document.createElement('option');
+      opt.value = s;
+      opt.textContent = s;
+      personalFile.appendChild(opt);
+    });
+    if (other) personalFile.appendChild(other);
+  }
+
+  // תפריטי ההוספה המהירה והעריכה נבנו מהרשימה הישנה — מאפסים כדי שיתמלאו מחדש
+  ['quick-add-anon-subject', 'quick-add-modal-subject', 'edit-assignment-subject'].forEach((id) => {
+    const select = document.getElementById(id);
+    if (!select) return;
+    const placeholder = select.querySelector('option[value=""]');
+    select.innerHTML = '';
+    if (placeholder) select.appendChild(placeholder);
+    delete select.dataset.filled;
+  });
+  ['quick-add-anon-subject', 'quick-add-modal-subject'].forEach((id) => {
+    fillSubjectSelect(document.getElementById(id));
+  });
+  // תפריט העריכה נשאר ריק עד שפותחים מטלה (fillSubjectSelect קורא אותו מחדש)
+}
+
+// כותרת מערכת השעות — משתנה לפי הכיתה (בשני העיצובים הכותרת היא h2 בתוך #tab-schedule)
+function applyScheduleTitle() {
+  const panel = document.getElementById('tab-schedule');
+  const heading = panel ? panel.querySelector('h2') : null;
+  if (!heading) return;
+  heading.textContent = `🗓️ מערכת שעות שבועית - ${getScheduleClassLabel()} (לחצי על מקצוע לצפייה במטלות פעילות)`;
+}
+
 // האם לבחור כיתה לפני שממשיכים. מחזיר true אם אפשר להמשיך.
 // התנאי הוא "יש מה לבחור" (יותר מכיתה אחת מהשרת) — לא בחירה קודמת,
 // כדי ששינוי שם של כיתה או הוספת כיתה לא ייחסמו על שמירה ישנה בדפדפן.
@@ -201,6 +360,9 @@ function initGoogleClassLink() {
 document.addEventListener('DOMContentLoaded', () => {
   initGoogleLoginButton();
   initClassSelector();
+  initLinksFabVisibility();
+  applyClassSubjects();
+  applyScheduleTitle();
   initGoogleClassLink();
   if (handleGoogleAuthReturn()) return;
 
@@ -483,6 +645,10 @@ function initDashboard(userName, email) {
 
   setGreetingBanner(userName);
   showExamReminder();
+  // הכיתה נקבעת סופית רק אחרי הכניסה (מהטוקן) — לכן מריצים כאן שוב
+  // את התאמת המקצועות והכותרת, ולא מסתמכים על מה שנעשה בטעינת הדף
+  applyClassSubjects();
+  applyScheduleTitle();
   loadNotices();
   loadAssignments();
   loadAssignmentStats();
@@ -1817,19 +1983,26 @@ async function loadNotices() {
   } catch (err) { list.innerHTML = 'שגיאה בטעינת מודעות'; }
 }
 
+// תזכורת בוחן — טקסטים של כיתה 1 (הוותיקה). כיתה 2 לא מקבלת את התזכורת
+// הזו, כי הבוחנים שלה שונים ואין עדיין תזכורת מוגדרת עבורה.
+const CLASS1_EXAM_REMINDERS = {
+  0: 'מחר יש בוחן במערכות הפעלה — בהצלחה בלמידה!',
+  1: 'מחר יש בוחן ב-CORE — בהצלחה בלמידה!'
+};
+
 function showExamReminder() {
   const reminder = document.getElementById('exam-reminder');
   const text = document.getElementById('exam-reminder-text');
   const dismissButton = document.getElementById('dismiss-exam-reminder');
   if (!reminder || !text || !dismissButton) return;
+  if (isClass2()) {
+    reminder.hidden = true;
+    return;
+  }
 
   const today = new Date();
   const weekday = today.getDay();
-  const examText = weekday === 0
-    ? 'מחר יש בוחן במערכות הפעלה — בהצלחה בלמידה!'
-    : weekday === 1
-      ? 'מחר יש בוחן ב-CORE — בהצלחה בלמידה!'
-      : '';
+  const examText = CLASS1_EXAM_REMINDERS[weekday] || '';
   const dismissedKey = `dismissed_exam_reminder_${getDateKey(today)}`;
   if (!examText || localStorage.getItem(dismissedKey)) return;
 
@@ -2585,7 +2758,7 @@ async function loadShvabimSchedule() {
   if (!grid) return;
   grid.innerHTML = '';
 
-  const scheduleData = [
+  const scheduleData = isClass2() ? CLASS2_SCHEDULE : [
     {
       day: 'יום ראשון',
       lessons: [

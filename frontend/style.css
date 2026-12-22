@@ -1252,6 +1252,12 @@ body.light-theme .assignment-personal-note-input {
     box-shadow 0.25s ease;
 }
 
+/* [hidden] חייב לגבור על display: inline-flex — כפתור "קישורי הגשה"
+   מוסתר בכיתה 2 מתוך app.js (initLinksFabVisibility) */
+.float-action[hidden] {
+  display: none !important;
+}
+
 /* ריחוף/מיקוד: רק שינוי צבע עדין — הגודל לא משתנה */
 .float-action:hover,
 .float-action:focus-visible {
