@@ -93,11 +93,15 @@ function initScheduler() {
       timeZone: 'Asia/Jerusalem',
       weekday: 'long'
     }).format(new Date());
-    const examReminder = weekday === 'Sunday'
-      ? 'ביום ראשון יש ללמוד לבוחן במערכות הפעלה, שיתקיים מחר.'
-      : weekday === 'Monday'
-        ? 'ביום שני יש ללמוד לבוחן ב-CORE, שיתקיים מחר.'
-        : '';
+    // תזכורת הבוחן במייל היא של כיתה 1 בלבד (הבוחנים של כיתה 2 שונים).
+    // מפתח לפי שם הסכימה, כמו שאר הבדיקות הפר-כיתה כאן.
+    const examReminderBySchema = {
+      class_1: weekday === 'Sunday'
+        ? 'ביום ראשון יש ללמוד לבוחן במערכות הפעלה, שיתקיים מחר.'
+        : weekday === 'Monday'
+          ? 'ביום שני יש ללמוד לבוחן ב-CORE, שיתקיים מחר.'
+          : ''
+    };
 
     await forEachClass('שגיאה בהרצת מתזמן המיילים', async (schema) => {
       // הכיתה מושהית ⇒ לא שולחים לה מיילי מטלות בכלל. מיילים אחרים (תורנות,
@@ -106,6 +110,7 @@ function initScheduler() {
         console.log(`מיילי מטלות מושהים לכיתה ${schema} (HOMEWORK_EMAIL_PAUSE_SLUGS)`);
         return;
       }
+      const examReminder = examReminderBySchema[schema] || '';
 
       // חלון של 15 דקות אחורה במקום השוואה מדויקת לשעה:00.
       // כולם קובעים שעה עגולה (17:00, 20:00), ואם נשווה דקה בדיוק — כל
